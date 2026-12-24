@@ -79,9 +79,9 @@
             <span>حقل نصي قابل للتعديل — بدون حركات في النص</span>
             <span class="specimen-meta-mono" id="hero-dom-badge" dir="ltr">0 marks in DOM</span>
           </div>
-          <textarea id="hero-proof" class="pal-blue" spellcheck="false" autocomplete="off" aria-label="معاينة التشكيل الفوري">كتب الطالب الدرس في المدرسة
-الحمد لله رب العالمين
-لم يكتب الطالب الواجب ولكنه قرأ الكتاب</textarea>
+          <textarea id="hero-proof" class="pal-blue" spellcheck="false" autocomplete="off" aria-label="معاينة التشكيل الفوري">ذهب الطالب إلى المدرسة
+ثم عاد إلى البيت
+الحمد لله رب العالمين</textarea>
           <div class="specimen-foot">
             <div class="ff-switch">
               <span class="ff-label">font-family:</span>
@@ -117,11 +117,11 @@
             <span class="flip-title">1. إعراب الفعل المضارع (رفع، نصب، جزم)</span>
             <span class="flip-rule" dir="ltr">prev-bigram</span>
           </div>
-          <div class="flip-stage" id="flip-1">يكتب الدرس</div>
+          <div class="flip-stage" id="flip-1">يكتب بالقلم</div>
           <div class="flip-chips" data-flip-target="flip-1">
-            <button type="button" class="chip active" data-val="يكتب الدرس">يكتب الدرس</button>
-            <button type="button" class="chip" data-val="أن يكتب الدرس">أن يكتب الدرس</button>
-            <button type="button" class="chip" data-val="لم يكتب الدرس">لم يكتب الدرس</button>
+            <button type="button" class="chip active" data-val="يكتب بالقلم">يكتب بالقلم</button>
+            <button type="button" class="chip" data-val="أن يكتب بالقلم">أن يكتب بالقلم</button>
+            <button type="button" class="chip" data-val="لم يكتب بالقلم">لم يكتب بالقلم</button>
           </div>
           <p class="flip-note">يتحول آخر الفعل «يكتب» من الضمة إلى الفتحة بعد «أن» ثم السكون بعد «لم» تلقائيًا.</p>
         </article>
@@ -148,9 +148,8 @@
           <div class="flip-stage" id="flip-3">من قال هذا</div>
           <div class="flip-chips" data-flip-target="flip-3">
             <button type="button" class="chip active" data-val="من قال هذا">من قال هذا</button>
-            <button type="button" class="chip" data-val="من الكتاب">من الكتاب</button>
+            <button type="button" class="chip" data-val="من مكة">من مكة</button>
             <button type="button" class="chip" data-val="من يريد">من يريد</button>
-            <button type="button" class="chip" data-val="من الله">من الله</button>
           </div>
           <p class="flip-note">الكلمة نفسها بلا تشكيل، لكن الخط ينظر إلى الكلمة التي تليها فيشكّلها «مَنْ» أو «مِنْ».</p>
         </article>
@@ -160,11 +159,11 @@
             <span class="flip-title">4. حفظ التشكيل اليدوي ووضع البنية</span>
             <span class="flip-rule" dir="ltr">guard + ss01</span>
           </div>
-          <div class="flip-stage" id="flip-4">كتب الدرس</div>
+          <div class="flip-stage" id="flip-4">كتب بالقلم</div>
           <div class="flip-chips" data-flip-target="flip-4">
-            <button type="button" class="chip active" data-val="كتب الدرس" data-ss01="0">كتب الدرس</button>
-            <button type="button" class="chip" data-val="كُتِبَ الدرس" data-ss01="0">كُتِبَ الدرس (يدوي)</button>
-            <button type="button" class="chip" data-val="كتب الطالب الدرس في المدرسة" data-ss01="1">حركات البنية فقط (<bdi dir="ltr">ss01</bdi>)</button>
+            <button type="button" class="chip active" data-val="كتب بالقلم" data-ss01="0">كتب بالقلم</button>
+            <button type="button" class="chip" data-val="كُتِب بالقلم" data-ss01="0">كُتِب بالقلم (يدوي)</button>
+            <button type="button" class="chip" data-val="الحمد لله رب العالمين" data-ss01="1">حركات البنية فقط (<bdi dir="ltr">ss01</bdi>)</button>
           </div>
           <p class="flip-note">أي حركة تكتبها يدويًا تبقى كما هي بينما يكمل الخط الباقي؛ ووضع <code>ss01</code> يخفي أواخر الكلمات ويُبقي الشدّة بدقة <bdi dir="ltr">96.02%</bdi>.</p>
         </article>
@@ -215,9 +214,9 @@
         </div>
 
         <div id="scene-editor">
-          <textarea id="pg-textarea" class="pg-textarea tk-font sz-main scene-wrap" spellcheck="false" autocomplete="off">ذهب محمد إلى المسجد صباحا وصلى الفجر مع الناس ثم عاد إلى البيت وقرأ شيئا من الكتاب
+          <textarea id="pg-textarea" class="pg-textarea tk-font sz-main scene-wrap" spellcheck="false" autocomplete="off">ذهب الطالب إلى المدرسة ثم عاد إلى البيت
 الحمد لله رب العالمين
-لم يكتب الطالب الواجب ولكنه حفظ الدرس</textarea>
+إن الله غفور رحيم</textarea>
         </div>
 
         <div id="scene-compare" class="compare-grid hidden">
@@ -266,10 +265,10 @@
 
         <div class="samples-row">
           <span class="tlabel">عينات جاهزة</span>
-          <button type="button" class="sample-chip" data-sample="ذهب محمد إلى المسجد صباحا وصلى الفجر مع الناس ثم عاد إلى البيت وقرأ شيئا من الكتاب&#10;الحمد لله رب العالمين&#10;لم يكتب الطالب الواجب ولكنه حفظ الدرس">سرد وأمثلة</button>
-          <button type="button" class="sample-chip" data-sample="قال الله الحق&#10;إن الله غفور رحيم&#10;بسم الله الرحمن الرحيم&#10;من قال هذا ومن الكتاب نتعلم">فروق السياق</button>
-          <button type="button" class="sample-chip" data-sample="كُتِبَ الدرس في الكتاب&#10;بِسم الله الرحمن الرحيم&#10;عَلِمَ الطالب ما لم يعلم">يدوي وتلقائي</button>
-          <button type="button" class="sample-chip" data-sample="يمكن لهذا الخط أن يشكل النص العربي أثناء الكتابة دون أي برمجة أو اتصال بالإنترنت">نص حديث</button>
+          <button type="button" class="sample-chip" data-sample="ذهب الطالب إلى المدرسة ثم عاد إلى البيت&#10;الحمد لله رب العالمين&#10;إن الله غفور رحيم">سرد وأمثلة</button>
+          <button type="button" class="sample-chip" data-sample="قال الله&#10;إن الله غفور رحيم&#10;بسم الله الرحمن الرحيم&#10;من قال هذا&#10;من مكة إلى المدينة">فروق السياق</button>
+          <button type="button" class="sample-chip" data-sample="كُتِب بالقلم&#10;عُلِم في الكتاب&#10;بِسم الله الرحمن الرحيم">يدوي وتلقائي</button>
+          <button type="button" class="sample-chip" data-sample="يكتب بالقلم&#10;أن يكتب بالقلم&#10;لم يكتب بالقلم">إعراب المضارع</button>
         </div>
       </div>
     </section>
@@ -287,7 +286,7 @@
       <div class="copypaste-grid">
         <div class="cp-box">
           <div class="step-head"><span class="step-num">1</span><span>انسخ هذا النص</span></div>
-          <div class="cp-source" id="cp-source">الحمد لله رب العالمين — كتب الطالب الدرس في المدرسة ثم عاد إلى البيت</div>
+          <div class="cp-source" id="cp-source">الحمد لله رب العالمين — ذهب الطالب إلى المدرسة ثم عاد إلى البيت</div>
           <div class="cp-foot">
             <span>معروض بخط <bdi dir="ltr">Tashkeel Kitab</bdi></span>
             <button type="button" class="ctrl-btn" id="cp-btn">
