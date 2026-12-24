@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tashkeel Kitab — خط عربي يشكّل النص أثناء الكتابة</title>
+  <meta name="description" content="خط OpenType عربي بحجم 597 كيلوبايت يعرض الحركات تلقائيًا أثناء الكتابة دون JavaScript ودون تعديل النص الأصلي، بدقة 96.02% لبنية الكلمة على اختبار Tashkeela.">
+  <link rel="canonical" href="https://tashkeel-kitab.ieasybooks.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://tashkeel-kitab.ieasybooks.com/">
+  <meta property="og:title" content="Tashkeel Kitab — Live Arabic Diacritization Inside a Font">
+  <meta property="og:description" content="597 KB OpenType font with 99,452 GSUB rules that diacritizes Arabic as you type. 96.02% internal / 93.42% full accuracy on Tashkeela test.txt. Zero JavaScript.">
+  <meta property="og:image" content="https://tashkeel-kitab.ieasybooks.com/demo-poster.png">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Tashkeel Kitab — Live Arabic Diacritization Inside a Font">
+  <meta name="twitter:description" content="597 KB OpenType font with 99,452 GSUB rules. 96.02% internal / 93.42% full accuracy on Tashkeela test.txt. Zero JS.">
+  <meta name="twitter:image" content="https://tashkeel-kitab.ieasybooks.com/demo-poster.png">
+  <link rel="preload" href="./TashkeelKitab.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/Kitab-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/IBMPlexSansArabic-Medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+  <!-- Navigation -->
+  <nav class="topbar" aria-label="التنقل الرئيسي">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">ت</span>
+        <bdi dir="ltr">Tashkeel Kitab</bdi>
+      </a>
+      <div class="nav-links">
+        <a href="#context">حساسية السياق</a>
+        <a href="#playground">التجربة والمشاهد</a>
+        <a href="#copypaste">إثبات النسخ</a>
+        <a href="#benchmarks">الدقة والأداء</a>
+        <a href="#install">التثبيت</a>
+      </div>
+      <a class="nav-cta" href="./TashkeelKitab.ttf" download>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>تحميل الخط</span>
+      </a>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-grid">
+        <div>
+          <div class="folio-meta">
+            <bdi dir="ltr">597 KB WOFF2</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">99,452 GSUB rules</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">0 JS</bdi>
+          </div>
+          <h1>تشكيل عربي تلقائي<br><span class="accent-word">داخل ملف الخط وحده</span></h1>
+          <p class="hero-sub">
+            اكتب نصًا عربيًا عاديًا؛ فتظهر الحركات لحظيًا عبر جداول <bdi dir="ltr">OpenType GSUB</bdi> مدمجة في خط <bdi dir="ltr">Kitab</bdi>. يعمل في أي محرر أو حقل كتابة دون <bdi dir="ltr">JavaScript</bdi> أو خادم، ويبقي النص الأصلي نظيفًا بلا تعديل.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="./TashkeelKitab.ttf" download>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>تحميل <bdi dir="ltr">TTF</bdi></span>
+            </a>
+            <a class="btn btn-secondary" href="./TashkeelKitab.woff2" download>
+              <span>تحميل <bdi dir="ltr">WOFF2</bdi></span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Hero Live Calligraphy Specimen -->
+        <div class="specimen">
+          <div class="specimen-head">
+            <span>حقل نصي قابل للتعديل — بدون حركات في النص</span>
+            <span class="specimen-meta-mono" id="hero-dom-badge" dir="ltr">0 marks in DOM</span>
+          </div>
+          <textarea id="hero-proof" class="pal-blue" spellcheck="false" autocomplete="off" aria-label="معاينة التشكيل الفوري">كتب الطالب الدرس في المدرسة
+الحمد لله رب العالمين
+لم يكتب الطالب الواجب ولكنه قرأ الكتاب</textarea>
+          <div class="specimen-foot">
+            <div class="ff-switch">
+              <span class="ff-label">font-family:</span>
+              <div class="seg" role="radiogroup" aria-label="تبديل الخط">
+                <button type="button" data-hero-font="plain">Kitab</button>
+                <button type="button" class="active" data-hero-font="tashkeel">Tashkeel Kitab</button>
+              </div>
+            </div>
+            <div class="pal-dots" role="group" aria-label="لون الحركات">
+              <button type="button" class="pal-dot sw-blue active" data-hero-pal="pal-blue" title="حبر أزرق"></button>
+              <button type="button" class="pal-dot sw-ink" data-hero-pal="pal-ink" title="حبر أسود"></button>
+              <button type="button" class="pal-dot sw-amber" data-hero-pal="pal-amber" title="كهرماني"></button>
+              <button type="button" class="pal-dot sw-emerald" data-hero-pal="pal-emerald" title="أخضر"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01. Contextual Shaping Showcase -->
+    <section class="block" id="context">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">01</span>
+          <h2>الخط يقرأ الكلمة المجاورة قبل وضع الحركة</h2>
+          <p class="sec-desc">بدّل كلمة واحدة فقط في أي بطاقة، وراقب كيف تتغير حركة البنية أو الإعراب لحظيًا داخل محرك العرض دون أي شيفرة برمجية.</p>
+        </div>
+      </div>
+
+      <div class="flip-grid">
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">1. إعراب الفعل المضارع (رفع، نصب، جزم)</span>
+            <span class="flip-rule" dir="ltr">prev-bigram</span>
+          </div>
+          <div class="flip-stage" id="flip-1">يكتب الدرس</div>
+          <div class="flip-chips" data-flip-target="flip-1">
+            <button type="button" class="chip active" data-val="يكتب الدرس">يكتب الدرس</button>
+            <button type="button" class="chip" data-val="أن يكتب الدرس">أن يكتب الدرس</button>
+            <button type="button" class="chip" data-val="لم يكتب الدرس">لم يكتب الدرس</button>
+          </div>
+          <p class="flip-note">يتحول آخر الفعل «يكتب» من الضمة إلى الفتحة بعد «أن» ثم السكون بعد «لم» تلقائيًا.</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">2. حركة لفظ الجلالة حسب موقعه</span>
+            <span class="flip-rule" dir="ltr">lookbehind + rlig</span>
+          </div>
+          <div class="flip-stage" id="flip-2">قال الله</div>
+          <div class="flip-chips" data-flip-target="flip-2">
+            <button type="button" class="chip active" data-val="قال الله">قال الله</button>
+            <button type="button" class="chip" data-val="إن الله">إن الله</button>
+            <button type="button" class="chip" data-val="بسم الله">بسم الله</button>
+          </div>
+          <p class="flip-note">تفرّق قواعد السياق بين الرفع والنصب والجر مع بقاء ربطة لفظ الجلالة الخطّية سليمة.</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">3. التمييز بين «مَن» و«مِن»</span>
+            <span class="flip-rule" dir="ltr">next-bigram</span>
+          </div>
+          <div class="flip-stage" id="flip-3">من قال هذا</div>
+          <div class="flip-chips" data-flip-target="flip-3">
+            <button type="button" class="chip active" data-val="من قال هذا">من قال هذا</button>
+            <button type="button" class="chip" data-val="من الكتاب">من الكتاب</button>
+            <button type="button" class="chip" data-val="من يريد">من يريد</button>
+            <button type="button" class="chip" data-val="من الله">من الله</button>
+          </div>
+          <p class="flip-note">الكلمة نفسها بلا تشكيل، لكن الخط ينظر إلى الكلمة التي تليها فيشكّلها «مَنْ» أو «مِنْ».</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">4. حفظ التشكيل اليدوي ووضع البنية</span>
+            <span class="flip-rule" dir="ltr">guard + ss01</span>
+          </div>
+          <div class="flip-stage" id="flip-4">كتب الدرس</div>
+          <div class="flip-chips" data-flip-target="flip-4">
+            <button type="button" class="chip active" data-val="كتب الدرس" data-ss01="0">كتب الدرس</button>
+            <button type="button" class="chip" data-val="كُتِبَ الدرس" data-ss01="0">كُتِبَ الدرس (يدوي)</button>
+            <button type="button" class="chip" data-val="كتب الطالب الدرس في المدرسة" data-ss01="1">حركات البنية فقط (<bdi dir="ltr">ss01</bdi>)</button>
+          </div>
+          <p class="flip-note">أي حركة تكتبها يدويًا تبقى كما هي بينما يكمل الخط الباقي؛ ووضع <code>ss01</code> يخفي أواخر الكلمات ويُبقي الشدّة بدقة <bdi dir="ltr">96.02%</bdi>.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 02. Playground & Scenes -->
+    <section class="block" id="playground" data-sz="32">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">02</span>
+          <h2>مساحة التجربة والمقارنة في مشاهد حقيقية</h2>
+          <p class="sec-desc">اكتب ما تشاء وانقله بين المحرر والمقارنة وصفحة الكتاب والمحادثة والمنشور بنفس ملف الخط.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar">
+          <div class="tgroup" role="group" aria-label="المشهد">
+            <span class="tlabel">المشهد</span>
+            <button type="button" class="ctrl-btn active" data-scene="editor">محرر نص</button>
+            <button type="button" class="ctrl-btn" data-scene="compare">مقارنة</button>
+            <button type="button" class="ctrl-btn" data-scene="book">صفحة كتاب</button>
+            <button type="button" class="ctrl-btn" data-scene="chat">محادثة</button>
+            <button type="button" class="ctrl-btn" data-scene="social">منشور</button>
+          </div>
+
+          <div class="tgroup" role="group" aria-label="وضع التشكيل">
+            <span class="tlabel">الوضع</span>
+            <button type="button" class="ctrl-btn active" data-mode="mode-full">تشكيل كامل</button>
+            <button type="button" class="ctrl-btn" data-mode="mode-nocase">البنية فقط (<bdi dir="ltr">ss01</bdi>)</button>
+            <button type="button" class="ctrl-btn" data-mode="mode-raw">إخفاء (<bdi dir="ltr">ss02</bdi>)</button>
+          </div>
+
+          <div class="tgroup" role="group" aria-label="لون الحركات">
+            <span class="tlabel">اللون</span>
+            <button type="button" class="ctrl-btn active" data-pal="pal-blue"><span class="swatch sw-blue"></span>أزرق</button>
+            <button type="button" class="ctrl-btn" data-pal="pal-ink"><span class="swatch sw-ink"></span>أسود</button>
+            <button type="button" class="ctrl-btn" data-pal="pal-dark"><span class="swatch sw-dark"></span>ليلي</button>
+            <button type="button" class="ctrl-btn" data-pal="pal-amber"><span class="swatch sw-amber"></span>كهرماني</button>
+            <button type="button" class="ctrl-btn" data-pal="pal-emerald"><span class="swatch sw-emerald"></span>أخضر</button>
+          </div>
+
+          <div class="tgroup">
+            <label class="tlabel" for="pg-size">الحجم</label>
+            <input id="pg-size" type="range" min="24" max="48" step="4" value="32">
+          </div>
+        </div>
+
+        <div id="scene-editor">
+          <textarea id="pg-textarea" class="pg-textarea tk-font sz-main scene-wrap" spellcheck="false" autocomplete="off">ذهب محمد إلى المسجد صباحا وصلى الفجر مع الناس ثم عاد إلى البيت وقرأ شيئا من الكتاب
+الحمد لله رب العالمين
+لم يكتب الطالب الواجب ولكنه حفظ الدرس</textarea>
+        </div>
+
+        <div id="scene-compare" class="compare-grid hidden">
+          <div class="compare-pane scene-wrap">
+            <div class="compare-pane-head">
+              <span>تشكيل تلقائي</span>
+              <span class="specimen-meta-mono">Tashkeel Kitab</span>
+            </div>
+            <textarea id="cmp-auto" class="tk-font sz-main" spellcheck="false" aria-label="نص بخط التشكيل التلقائي"></textarea>
+          </div>
+          <div class="compare-pane">
+            <div class="compare-pane-head">
+              <span>الخط الأصلي</span>
+              <span class="specimen-meta-mono">Kitab</span>
+            </div>
+            <textarea id="cmp-plain" class="plain-kitab sz-main" spellcheck="false" aria-label="نص بالخط الأصلي"></textarea>
+          </div>
+        </div>
+
+        <div id="scene-book" class="hidden">
+          <div class="scene-book scene-wrap">
+            <div class="book-meta">معاينة قراءة كتاب — النص المخزّن خالٍ تمامًا من حركات التشكيل</div>
+            <div id="book-body" class="book-body tk-font sz-main"></div>
+          </div>
+        </div>
+
+        <div id="scene-chat" class="hidden">
+          <div class="scene-chat">
+            <div class="bubble in tk-font sz-chat" id="chat-b1"></div>
+            <div class="bubble out tk-font sz-chat" id="chat-b2"></div>
+          </div>
+        </div>
+
+        <div id="scene-social" class="hidden">
+          <div class="scene-social scene-wrap">
+            <div class="social-head">
+              <div class="avatar" aria-hidden="true">ع</div>
+              <div>
+                <div class="social-name">عبدالله المنصور</div>
+                <div class="specimen-meta-mono">@mansour · 14:20</div>
+              </div>
+            </div>
+            <div id="social-body" class="social-body tk-font sz-main"></div>
+          </div>
+        </div>
+
+        <div class="samples-row">
+          <span class="tlabel">عينات جاهزة</span>
+          <button type="button" class="sample-chip" data-sample="ذهب محمد إلى المسجد صباحا وصلى الفجر مع الناس ثم عاد إلى البيت وقرأ شيئا من الكتاب&#10;الحمد لله رب العالمين&#10;لم يكتب الطالب الواجب ولكنه حفظ الدرس">سرد وأمثلة</button>
+          <button type="button" class="sample-chip" data-sample="قال الله الحق&#10;إن الله غفور رحيم&#10;بسم الله الرحمن الرحيم&#10;من قال هذا ومن الكتاب نتعلم">فروق السياق</button>
+          <button type="button" class="sample-chip" data-sample="كُتِبَ الدرس في الكتاب&#10;بِسم الله الرحمن الرحيم&#10;عَلِمَ الطالب ما لم يعلم">يدوي وتلقائي</button>
+          <button type="button" class="sample-chip" data-sample="يمكن لهذا الخط أن يشكل النص العربي أثناء الكتابة دون أي برمجة أو اتصال بالإنترنت">نص حديث</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. Copy & Paste Proof -->
+    <section class="block" id="copypaste">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">03</span>
+          <h2>انسخ النص المشكّل والصقه لترى أنه مجرد خط</h2>
+          <p class="sec-desc">الحركات تُرسم في طبقة العرض فقط، بينما يبقى النص الحقيقي في الحافظة والبحث وقواعد البيانات عربيًا صافيًا.</p>
+        </div>
+      </div>
+
+      <div class="copypaste-grid">
+        <div class="cp-box">
+          <div class="step-head"><span class="step-num">1</span><span>انسخ هذا النص</span></div>
+          <div class="cp-source" id="cp-source">الحمد لله رب العالمين — كتب الطالب الدرس في المدرسة ثم عاد إلى البيت</div>
+          <div class="cp-foot">
+            <span>معروض بخط <bdi dir="ltr">Tashkeel Kitab</bdi></span>
+            <button type="button" class="ctrl-btn" id="cp-btn">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>نسخ</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="cp-box">
+          <div class="step-head"><span class="step-num">2</span><span>الصقه هنا عبر <kbd>⌘V</kbd> أو <kbd>Ctrl+V</kbd></span></div>
+          <textarea id="paste-target" placeholder="الصق النص هنا"></textarea>
+          <div class="cp-foot">
+            <span id="paste-report">بانتظار اللصق</span>
+            <span class="specimen-meta-mono" id="paste-badge" dir="ltr"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. Demo Video -->
+    <section class="block" id="video">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">04</span>
+          <h2>عرض مرئي للخط أثناء الكتابة</h2>
+          <p class="sec-desc">تسجيل فعلي من المتصفح بدقة <bdi dir="ltr">1080p / 60fps</bdi> يظهر تبديل الخط وتغير الحركات مع السياق ووضع <code>ss01</code> وإثبات النسخ.</p>
+        </div>
+        <a class="btn btn-secondary" href="./demo.mp4" download="TashkeelKitab-demo.mp4">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span>تحميل الفيديو (<bdi dir="ltr">MP4</bdi>)</span>
+        </a>
+      </div>
+      <div class="video-frame">
+        <video id="demo-video" controls playsinline preload="metadata" poster="./demo-poster.png">
+          <source src="./demo.mp4" type="video/mp4">
+        </video>
+      </div>
+    </section>
+
+    <!-- 05. Benchmarks & OpenType Pipeline -->
+    <section class="block" id="benchmarks">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">05</span>
+          <h2>الدقة الفعلية عبر <bdi dir="ltr">HarfBuzz</bdi> وبنية الجداول</h2>
+          <p class="sec-desc">قِيست الأرقام بتمرير <bdi dir="ltr">2,500</bdi> جملة (<bdi dir="ltr">107,291</bdi> كلمة) غير مشكّلة من اختبار <bdi dir="ltr">Tashkeela test.txt</bdi> عبر <bdi dir="ltr">uharfbuzz</bdi> مباشرة.</p>
+        </div>
+      </div>
+
+      <div class="bench-layout">
+        <div class="figures-rail">
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">دقة بنية الكلمة</span>
+              <span class="fig-sub">بدون أواخر الكلمات</span>
+            </div>
+            <span class="fig-val lead" dir="ltr">96.02%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">الدقة الكاملة</span>
+              <span class="fig-sub">شاملة الإعراب</span>
+            </div>
+            <span class="fig-val" dir="ltr">93.42%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">حجم ملف الويب</span>
+              <span class="fig-sub"><bdi dir="ltr">TTF: 2.82 MB</bdi></span>
+            </div>
+            <span class="fig-val" dir="ltr">597 KB</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">زمن التشكيل للجملة</span>
+              <span class="fig-sub"><bdi dir="ltr">8,060 words/s</bdi></span>
+            </div>
+            <span class="fig-val" dir="ltr">5.3 ms</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>المقياس (<bdi dir="ltr">107,291</bdi> كلمة اختبار)</th>
+                <th>مع الإعراب<br>(شامل الساكن)</th>
+                <th>بدون الإعراب<br>(شامل الساكن)</th>
+                <th>مع الإعراب<br>(المحرّك فقط)</th>
+                <th>بدون الإعراب<br>(المحرّك فقط)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>دقة الحروف</td>
+                <td class="num-cell lead" dir="ltr">93.42%</td>
+                <td class="num-cell lead" dir="ltr">96.02%</td>
+                <td class="num-cell" dir="ltr">92.21%</td>
+                <td class="num-cell" dir="ltr">95.38%</td>
+              </tr>
+              <tr>
+                <td>معدل خطأ الحركة (<bdi dir="ltr">DER</bdi>)</td>
+                <td class="num-cell" dir="ltr">6.58%</td>
+                <td class="num-cell" dir="ltr">3.98%</td>
+                <td class="num-cell" dir="ltr">7.79%</td>
+                <td class="num-cell" dir="ltr">4.62%</td>
+              </tr>
+              <tr>
+                <td>معدل خطأ الكلمة (<bdi dir="ltr">WER</bdi>)</td>
+                <td class="num-cell" dir="ltr">18.85%</td>
+                <td class="num-cell" dir="ltr">8.29%</td>
+                <td class="num-cell" dir="ltr">18.66%</td>
+                <td class="num-cell" dir="ltr">8.20%</td>
+              </tr>
+              <tr>
+                <td>دقة الكلمة الكاملة</td>
+                <td class="num-cell" dir="ltr">81.15%</td>
+                <td class="num-cell" dir="ltr">91.71%</td>
+                <td class="num-cell" dir="ltr">81.34%</td>
+                <td class="num-cell" dir="ltr">91.80%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="pipeline">
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 0–1</div>
+          <h3>الحدود وحماية اليدوي</h3>
+          <p>وسم بداية الكلمة وطولها (<bdi dir="ltr">L1..L9</bdi>) ونهايتها، وقفل أي حرف يحمل حركة كتبها المستخدم.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 2</div>
+          <h3><bdi dir="ltr">16,176</bdi> ثنائية سياق</h3>
+          <p>ثنائيات سابقة ولاحقة لفك لبس الكلمات المشتركة كـ«مَن/مِن» وحالات الجزم والنصب والجر.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 3</div>
+          <h3><bdi dir="ltr">43,216</bdi> معجم مضغوط</h3>
+          <p>مستخلص من أكثر <bdi dir="ltr">70,000</bdi> كلمة شيوعًا، ولا يخزّن إلا المواضع المخالفة لنموذج الحروف.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 4</div>
+          <h3><bdi dir="ltr">40,060</bdi> سياق حروف</h3>
+          <p>تدرّج هرمي من <bdi dir="ltr">5</bdi> حروف حتى حرف واحد يعالج الكلمات الجديدة تمامًا مع قواعد صرفية أساسية.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 5 + GPOS</div>
+          <h3>ربط <bdi dir="ltr">Kitab</bdi> الأصلي</h3>
+          <p>إعادة الرموز المؤقتة قبل جداول الربط وربطات «لا» و«الله» ومواضع الحركات الأصلية.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06. Usage & Limitations -->
+    <section class="block" id="install">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">06</span>
+          <h2>التضمين في <bdi dir="ltr">CSS</bdi> وحدود التقنية</h2>
+          <p class="sec-desc">أربع قواعد <bdi dir="ltr">CSS</bdi> تكفي لتشغيل التشكيل التلقائي على أي عنصر نصي، مع توضيح صريح لما لا تفعله الخطوط.</p>
+        </div>
+      </div>
+
+      <div class="install-grid">
+        <div class="code-card">
+          <div class="code-head">
+            <span>tashkeel-kitab.css</span>
+            <button type="button" id="copy-css">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>نسخ</span>
+            </button>
+          </div>
+          <pre id="css-snippet">@font-face {
+  font-family: "Tashkeel Kitab";
+  src: url("https://tashkeel-kitab.ieasybooks.com/TashkeelKitab.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-palette-values --aid-blue {
+  font-family: "Tashkeel Kitab";
+  base-palette: 0; /* 0: Blue, 1: Ink, 2: White, 3: Amber, 4: Emerald */
+}
+
+.arabic-editor {
+  font-family: "Tashkeel Kitab", serif;
+  font-palette: --aid-blue;
+  /* Optional: internal vowels only (96.02% accuracy) */
+  /* font-feature-settings: "ss01" 1; */
+}</pre>
+        </div>
+
+        <div class="lim-list">
+          <div class="lim-item">
+            <strong>طبقة عرض فقط</strong>
+            <p>الخط أداة بصرية للقراءة والكتابة؛ عند النسخ أو الحفظ يبقى النص خامًا بدون حركات <bdi dir="ltr">Unicode</bdi>. لإخراج نص مشكّل فعليًا يلزم نموذج برمجي.</p>
+          </div>
+          <div class="lim-item">
+            <strong>حدود السطر والإعراب الطويل</strong>
+            <p>التفاف الأسطر يقطع السياق بين الكلمات، والإعراب بعيد المدى يتجاوز جداول الخطوط، لذلك يناسب وضع <code>ss01</code> القراءة اليومية بدقة أعلى.</p>
+          </div>
+          <div class="lim-item">
+            <strong>مجال التدريب (<bdi dir="ltr">Tashkeela</bdi>)</strong>
+            <p>دُرّب النموذج على نصوص تراثية وفصيحة؛ لذا تميل بعض الكلمات المشتركة للقراءة التراثية الأشيع، ويمكن إعادة بنائه على نصوص معاصرة بنفس المترجم.</p>
+          </div>
+          <div class="lim-item">
+            <strong>دعم محركات التشكيل</strong>
+            <p>مختبر بالكامل على <bdi dir="ltr">HarfBuzz</bdi> في <bdi dir="ltr">Chrome</bdi> و<bdi dir="ltr">Firefox</bdi>؛ وقد تختلف بعض تطبيقات <bdi dir="ltr">macOS</bdi> المعتمدة على <bdi dir="ltr">CoreText</bdi> مع الجداول الكبيرة.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) ومدرّب على معيار <bdi dir="ltr">Tashkeela</bdi></div>
+      <div class="footer-links">
+        <a href="https://github.com/ieasybooks/tashkeel-kitab">GitHub</a>
+        <a href="./TashkeelKitab.ttf" download>TashkeelKitab.ttf</a>
+        <a href="./TashkeelKitab.woff2" download>TashkeelKitab.woff2</a>
+        <a href="./benchmark.json">benchmark.json</a>
+      </div>
+    </footer>
+  </main>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
