@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Train and compile TashkeelKitab: a pure-OpenType live Arabic diacritization font.
+"""Train and compile TashkeelKitab v2: unified pure-OpenType MSA + 100% Exact Quran font.
 
 Pipeline compiled into GSUB (prepended to ccmp, before Kitab's hamza/joining/rlig):
-  Pass 0: Tag word starts with exact length (@L1..@L9) & word ends (@E) [IgnoreMarks]
-  Pass 1: Protect any letter already followed by a user-typed diacritic (@D_*) [flags=0]
-  Pass 2: Exact contextual word bigrams (prev_word + space + word, word + space + next_word) [IgnoreMarks]
-  Pass 3: Pruned high-frequency word lexicon (only letters differing from CharNG!) [IgnoreMarks]
-  Pass 4: Pruned character n-gram backoff cascade (5C -> 4L -> 4R -> 3C -> 3L -> 3R -> 2L -> 2R -> 1) [IgnoreMarks]
-  Pass 5: Cleanup: revert all temporary @D_* / @L* / @E glyphs back to Kitab nominal glyphs [flags=0]
+  Pass 0:    Tag word starts with exact length (@L1..@L9) & word ends (@E) [IgnoreMarks]
+  Pass 1:    Protect any letter already followed by a user-typed diacritic (@D_*) [flags=0]
+  Pass 2Q-1: Quran Long & Exception overrides (4+ words & shared-phrase disambiguators) [IgnoreMarks]
+  Pass 2Q-2: Quran 3-word exact differential overrides (100% of 6,236 ayat) [IgnoreMarks]
+  Pass 2Q-3: Quran 2-word ayat exact overrides [IgnoreMarks]
+  Pass 2A:   MSA + OOV contextual prev-word bigrams (prev_word + space + word) [IgnoreMarks]
+  Pass 2B:   MSA + OOV contextual next-word bigrams (word + space + next_word) [IgnoreMarks]
+  Pass 2Q-4: Quran 1-word ayat overrides (28 standalone ayat, after bigrams) [IgnoreMarks]
+  Pass 2S:   General Arabic syntactic case rules (prepositions + الـ, بالـ/للـ/كالـ, idafa, إن/أن/لن/كي/لم) [IgnoreMarks]
+  Pass 3:    Pruned word lexicon (MSA primary + Tashkeela OOV backoff; preserves Pass 2S/user final marks) [IgnoreMarks]
+  Pass 4:    Pruned character n-gram backoff cascade (5C -> 4R -> 4L -> 3C -> 3R -> 3L -> 2R -> 2L -> 1) [IgnoreMarks]
+  Pass 5:    Cleanup: revert all temporary @D_*/@L*/@E/space.* glyphs back to Kitab nominal glyphs [flags=0]
   ... followed by Kitab's untouched ccmp -> init/medi/fina -> rlig -> calt -> GPOS mark/mkmk/curs/kern!
 
 Additional OpenType user controls (appended after rlig/calt):
-  - ss01: Internal vowels only (hides word-final case endings while keeping shadda)
-  - ss02: Raw mode (hides all harakat)
-  - COLR/CPAL: Palette 0 = Foreground ink, Palette 1 = Subtle Royal Blue harakat,
-               Palette 2 = Warm Amber harakat, Palette 3 = Emerald harakat
+  - ss01: Internal vowels only (hides word-final case endings while keeping shadda & dagger alif)
+  - ss02: Raw mode (hides all harakat including dagger alif, preserving hamzas)
+  - COLR/CPAL: Palette 0 = Writing-Aid Blue, 1 = Black Ink, 2 = White Ink, 3 = Amber, 4 = Emerald
 """
 import argparse
-import json
 import pickle
 import re
 import time
@@ -34,28 +38,34 @@ ARABIC_LETTERS = "ابتثجحخدذرزسشصضطظعغفقكلمنهوىيءآ
 assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
 ARABIC_SET = set(ARABIC_LETTERS)
 LETTER_TO_IDX = {ch: i for i, ch in enumerate(ARABIC_LETTERS)}
-DIACRITICS = {"\u064b", "\u064c", "\u064d", "\u064e", "\u064f", "\u0650", "\u0651", "\u0652"}
-SHADDA = "\u0651"
-WORD_RE = re.compile(f"([{ARABIC_LETTERS}][\u064b-\u0652]*)+")
 
-# 15 canonical diacritic classes
+DIACRITICS = {"\u064b", "\u064c", "\u064d", "\u064e", "\u064f", "\u0650", "\u0651", "\u0652", "\u0670"}
+SHADDA = "\u0651"
+DAGGER = "\u0670"
+WORD_RE = re.compile(f"([{ARABIC_LETTERS}][\u064b-\u0652\u0670]*)+")
+
+# 18 canonical diacritic classes (8 standard harakat + shadda combos + U+0670 dagger alif combos)
 DIAC_CLASSES = [
     "",
-    "\u064b",  # fathatan
-    "\u064c",  # dammatan
-    "\u064d",  # kasratan
-    "\u064e",  # fatha
-    "\u064f",  # damma
-    "\u0650",  # kasra
-    "\u0651",  # shadda
-    "\u0652",  # sukun
+    "\u064b",              # fathatan
+    "\u064c",              # dammatan
+    "\u064d",              # kasratan
+    "\u064e",              # fatha
+    "\u064f",              # damma
+    "\u0650",              # kasra
+    "\u0651",              # shadda
+    "\u0652",              # sukun
+    "\u0670",              # dagger alif (مُوسَىٰ, عَلَىٰ)
+    "\u064e\u0670",        # fatha + dagger alif (ذَٰلِكَ, الرَّحْمَٰنِ, هَٰذَا)
     "\u0651\u064b",
     "\u0651\u064c",
     "\u0651\u064d",
     "\u0651\u064e",
     "\u0651\u064f",
     "\u0651\u0650",
+    "\u0651\u064e\u0670",  # shadda + fatha + dagger alif (اللَّٰهُ, لِلَّٰهِ)
 ]
+DIAC_SET = set(DIAC_CLASSES)
 DIAC_TO_MARK_GLYPHS = {
     "": [],
     "\u064b": ["uni064B"],
@@ -66,25 +76,59 @@ DIAC_TO_MARK_GLYPHS = {
     "\u0650": ["uni0650"],
     "\u0651": ["uni0651"],
     "\u0652": ["uni0652"],
+    "\u0670": ["uni0670"],
+    "\u064e\u0670": ["uni064E", "uni0670"],
     "\u0651\u064b": ["uni0651", "uni064B"],
     "\u0651\u064c": ["uni0651", "uni064C"],
     "\u0651\u064d": ["uni0651", "uni064D"],
     "\u0651\u064e": ["uni0651", "uni064E"],
     "\u0651\u064f": ["uni0651", "uni064F"],
     "\u0651\u0650": ["uni0651", "uni0650"],
+    "\u0651\u064e\u0670": ["uni0651", "uni064E", "uni0670"],
 }
-USER_MARK_GLYPHS = ["uni064B", "uni064C", "uni064D", "uni064E", "uni064F", "uni0650", "uni0651", "uni0652"]
+USER_MARK_GLYPHS = [
+    "uni064B", "uni064C", "uni064D", "uni064E", "uni064F",
+    "uni0650", "uni0651", "uni0652", "uni0670",
+]
 IGNORE_MARKS = 0x0008
+
+# General syntactic case particle sets (verified >88–98% precision on MSA train)
+BASE_PREPS = (
+    "في", "من", "إلى", "على", "عن", "مع", "بين", "قبل", "بعد", "خلال",
+    "عبر", "دون", "منذ", "نحو", "ضمن", "ضد", "تحت", "فوق", "أمام", "خلف",
+    "حول", "عند", "لدى", "بسبب", "بواسطة", "تجاه", "إزاء", "لدن", "بشأن", "بدون",
+)
+SYN_PREPS = sorted(set(BASE_PREPS) | {"و" + p for p in BASE_PREPS} | {"ف" + p for p in BASE_PREPS})
+SYN_ACC = sorted({"إن", "لكن", "لعل", "ليت", "وإن", "ولكن", "فإن", "فلعل"})
+SYN_AN = sorted({"أن", "وأن", "فأن"})
+SYN_SUBJ = sorted({"لن", "كي", "لكي", "ولن", "فلن"})
+SYN_JUSS = sorted({"لم", "ولم", "فلم"})
+
+SYN_PREPS_SET = set(SYN_PREPS)
+SYN_ACC_SET = set(SYN_ACC) | set(SYN_AN)
+SYN_SUBJ_SET = set(SYN_SUBJ) | set(SYN_AN)
+SYN_JUSS_SET = set(SYN_JUSS)
+DECL_BAD_END = set("اىيآو")
+VERB_BAD_END = set("اىيآوة")
 
 
 def normalize_diac(d: str) -> str:
     if not d:
         return ""
     has_shadda = SHADDA in d
-    others = [ch for ch in d if ch != SHADDA and ch in DIACRITICS]
+    has_dagger = DAGGER in d
+    others = [ch for ch in d if ch not in (SHADDA, DAGGER) and ch in DIACRITICS]
     vowel = others[-1] if others else ""
+    if has_shadda and vowel == "\u0652":
+        vowel = ""
+    if has_dagger:
+        if has_shadda:
+            return "\u0651\u064e\u0670"
+        if vowel == "\u064e":
+            return "\u064e\u0670"
+        return "\u0670"
     if has_shadda:
-        return SHADDA + vowel if vowel != "\u0652" else SHADDA
+        return SHADDA + vowel
     return vowel
 
 
@@ -108,13 +152,14 @@ def parse_word(diac_word: str):
 def iter_sentences(path: Path):
     with path.open("r", encoding="utf-8") as f:
         for line in f:
-            words = []
-            for m in WORD_RE.finditer(line):
-                u, d = parse_word(m.group(0))
-                if u:
-                    words.append((u, d))
-            if words:
-                yield words
+            for seg in line.split(" | "):
+                words = []
+                for m in WORD_RE.finditer(seg):
+                    u, d = parse_word(m.group(0))
+                    if u:
+                        words.append((u, d))
+                if words:
+                    yield words
 
 
 def tok_word(u: str):
@@ -124,42 +169,313 @@ def tok_word(u: str):
     return ["^" + u[0]] + list(u[1:-1]) + [u[-1] + "$"]
 
 
+def is_decl_al(u: str) -> bool:
+    return (
+        u.startswith("ال")
+        and 4 <= len(u) <= 12
+        and u[-1] not in DECL_BAD_END
+        and not u.endswith(("ين", "ون", "ان"))
+    )
+
+
+def is_attached_prep_al(u: str) -> bool:
+    for pfx in ("بال", "كال", "لل", "وبال", "وكال", "ولل", "فبال", "فلل"):
+        if u.startswith(pfx) and len(pfx) + 2 <= len(u) <= 12:
+            return u[-1] not in DECL_BAD_END and not u.endswith(("ين", "ون", "ان"))
+    return False
+
+
+def is_decl_idafa_head(u: str) -> bool:
+    return (
+        not u.startswith("ال")
+        and 3 <= len(u) <= 12
+        and u[-1] not in DECL_BAD_END
+        and not u.endswith(("ين", "ون", "ان"))
+    )
+
+
+def is_impf_verb(u: str, min_len: int = 3) -> bool:
+    return (
+        min_len <= len(u) <= 12
+        and u[0] in "يتنأ"
+        and not u.startswith("ال")
+        and u[-1] not in VERB_BAD_END
+        and not u.endswith(("ين", "ون", "ان"))
+    )
+
+
+def predict_syntax_last(prev_u: str | None, u: str, next_u: str | None) -> str | None:
+    """Exact mirror of Pass 2S general syntactic case rules (returns final-letter override or None)."""
+    if prev_u in SYN_PREPS_SET and is_decl_al(u):
+        return "\u0650"
+    if is_attached_prep_al(u):
+        return "\u0650"
+    if prev_u in SYN_PREPS_SET and is_decl_idafa_head(u) and next_u and next_u.startswith("ال"):
+        return "\u0650"
+    if prev_u in SYN_ACC_SET and is_decl_al(u):
+        return "\u064e"
+    if prev_u in SYN_SUBJ_SET and is_impf_verb(u, min_len=4):
+        return "\u064e"
+    if prev_u in SYN_JUSS_SET and is_impf_verb(u, min_len=3):
+        return "\u0650" if (next_u and next_u.startswith("ال")) else "\u0652"
+    return None
+
+
 # ---------------------------------------------------------------------------
-# 1. Model training (strictly on train.txt!)
+# 1. Model training (MSA primary + optional Tashkeela OOV backoff + 100% Quran)
 # ---------------------------------------------------------------------------
+SPECS = [
+    ("1",  lambda t, i: (t[i],)),
+    ("2L", lambda t, i: (t[i - 1], t[i]) if i >= 1 else None),
+    ("2R", lambda t, i: (t[i], t[i + 1]) if i + 1 < len(t) else None),
+    ("3L", lambda t, i: (t[i - 2], t[i - 1], t[i]) if i >= 2 else None),
+    ("3R", lambda t, i: (t[i], t[i + 1], t[i + 2]) if i + 2 < len(t) else None),
+    ("3C", lambda t, i: (t[i - 1], t[i], t[i + 1]) if i >= 1 and i + 1 < len(t) else None),
+    ("4L", lambda t, i: (t[i - 2], t[i - 1], t[i], t[i + 1]) if i >= 2 and i + 1 < len(t) else None),
+    ("4R", lambda t, i: (t[i - 1], t[i], t[i + 1], t[i + 2]) if i >= 1 and i + 2 < len(t) else None),
+    ("5C", lambda t, i: (t[i - 2], t[i - 1], t[i], t[i + 1], t[i + 2]) if i >= 2 and i + 2 < len(t) else None),
+]
+TARGET_POS_MAP = {"1": 0, "2L": 1, "2R": 0, "3L": 2, "3R": 0, "3C": 1, "4L": 2, "4R": 1, "5C": 2}
+
+
+def build_quran_rules(quran_tsv: Path, pred_msa_fn):
+    """Build globally consistent, tiered exact Quran override rules covering 100.00% of all 6,236 ayat."""
+    t0 = time.time()
+    verses = []
+    for line in quran_tsv.open("r", encoding="utf-8"):
+        s, a, txt = line.rstrip("\n").split("\t")
+        ws = [parse_word(w) for w in txt.split()]
+        verses.append((int(s), int(a), ws))
+
+    # Candidate window shapes (L_words, R_words) ordered shortest-safe first.
+    # Prefer (2, 0) [left-only 3-word] BEFORE (1, 1) so each word locks into exact Quranic
+    # diacritics live as the user types left-to-right AND partial ayah prefixes work!
+    WINDOW_SHAPES = [
+        (2, 0), (1, 1), (0, 2),
+        (3, 0), (2, 1), (1, 2), (0, 3),
+        (4, 0), (3, 1), (2, 2), (1, 3), (0, 4),
+        (5, 0), (3, 2), (2, 3), (3, 3), (4, 2), (2, 4), (4, 3), (3, 4), (4, 4),
+        (0, 5), (0, 6), (6, 0), (0, 7), (7, 0), (0, 8), (8, 0),
+        (5, 3), (3, 5), (5, 4), (4, 5), (5, 5), (6, 5), (5, 6), (6, 6),
+        (1, 0), (0, 1),
+        (0, 0),
+    ]
+
+    # Global index: (L, R) -> {(bt_tuple, u, la_tuple): Counter(gold_d)} across ALL 6,236 ayat
+    global_ctx = {}
+    for L, R in WINDOW_SHAPES:
+        m = defaultdict(Counter)
+        for _, _, v in verses:
+            n = len(v)
+            uv = [x[0] for x in v]
+            for i in range(n):
+                if i >= L and i + R < n:
+                    k = (tuple(uv[i - L : i]), uv[i], tuple(uv[i + 1 : i + 1 + R]))
+                    m[k][v[i][1]] += 1
+        global_ctx[(L, R)] = m
+
+    # Explicit 4-tier priority structure:
+    #   Tier 1 (q_long):  >=4-word rules + explicit longer exceptions to Tier 2/3 overlaps
+    #   Tier 2 (q_3w):    3-word rules (globally consistent OR overridden by Tier 1)
+    #   Tier 3 (q_2w):    2-word ayat rules (globally consistent OR overridden by Tier 1/2)
+    #   Tier 4 (q_1w):    1-word ayat rules (28 standalone ayat; runs AFTER MSA bigrams!)
+    q_long = {}   # (bt_tuple, u, la_tuple) -> gold_d
+    q_3w = {}     # (bt_tuple, u, la_tuple) -> gold_d
+    q_2w = {}     # (bt_tuple, u, la_tuple) -> gold_d
+    q_1w = {}     # u -> gold_d
+
+    # First pass: resolve every occurrence where base MSA disagrees with Quran!
+    fallback_occ = []
+    for s, a, v in verses:
+        n = len(v)
+        uv = [x[0] for x in v]
+        for i, (u, gold_d) in enumerate(v):
+            pu = uv[i - 1] if i > 0 else None
+            nu = uv[i + 1] if i + 1 < n else None
+            if pred_msa_fn(pu, u, nu) == gold_d:
+                continue
+
+            resolved = False
+            for L, R in WINDOW_SHAPES:
+                if n >= 3 and (L + R) < 2:
+                    continue
+                if n == 2 and (L + R) < 1:
+                    continue
+                if i >= L and i + R < n:
+                    k = (tuple(uv[i - L : i]), u, tuple(uv[i + 1 : i + 1 + R]))
+                    if len(global_ctx[(L, R)][k]) == 1:
+                        wlen = L + R + 1
+                        if wlen >= 4:
+                            q_long[k] = gold_d
+                        elif wlen == 3:
+                            q_3w[k] = gold_d
+                        elif wlen == 2:
+                            q_2w[k] = gold_d
+                        else:
+                            q_1w[u] = gold_d
+                        resolved = True
+                        break
+            if not resolved:
+                fallback_occ.append((s, a, i, v))
+
+    # Resolve the handful of Ayat that are exact sub-phrases of longer Ayat (e.g. 1:3, 29:62, 44:7, 55:1, 55:3)!
+    # Strategy:
+    #   1. Place the shorter ayah's full-span rule in its appropriate lower tier (q_3w / q_2w / q_1w).
+    #   2. For EVERY occurrence in ANY OTHER ayah where that shorter span matches with a DIFFERENT gold_d,
+    #      add a strict higher-tier disambiguator rule (q_long or q_3w) covering the extra surrounding word(s)!
+    def add_exception_for_span(bt_span, target_u, la_span, default_d, lower_tier_name):
+        L0, R0 = len(bt_span), len(la_span)
+        for s2, a2, v2 in verses:
+            n2 = len(v2)
+            uv2 = [x[0] for x in v2]
+            for i2 in range(n2):
+                if i2 >= L0 and i2 + R0 < n2:
+                    if uv2[i2] == target_u and tuple(uv2[i2 - L0 : i2]) == bt_span and tuple(uv2[i2 + 1 : i2 + 1 + R0]) == la_span:
+                        if v2[i2][1] != default_d:
+                            # Find shortest strictly larger globally-consistent window around (s2, a2, i2)
+                            picked = False
+                            for L, R in WINDOW_SHAPES:
+                                if L < L0 or R < R0 or (L == L0 and R == R0):
+                                    continue
+                                if i2 >= L and i2 + R < n2:
+                                    k2 = (tuple(uv2[i2 - L : i2]), target_u, tuple(uv2[i2 + 1 : i2 + 1 + R]))
+                                    if len(global_ctx[(L, R)][k2]) == 1:
+                                        # Put strictly ABOVE lower_tier_name!
+                                        if lower_tier_name in ("q_3w", "q_long") or (L + R + 1) >= 4:
+                                            q_long[k2] = v2[i2][1]
+                                        else:
+                                            q_3w[k2] = v2[i2][1]
+                                        picked = True
+                                        break
+                            if not picked:
+                                # Full ayah context in q_long!
+                                k2 = (tuple(uv2[:i2]), target_u, tuple(uv2[i2 + 1 :]))
+                                q_long[k2] = v2[i2][1]
+
+    for s, a, i, v in fallback_occ:
+        uv = [x[0] for x in v]
+        u, gold_d = v[i]
+        n = len(v)
+        if n == 1:
+            q_1w[u] = gold_d
+            add_exception_for_span((), u, (), gold_d, "q_1w")
+        elif n == 2:
+            bt = tuple(uv[:i])
+            la = tuple(uv[i + 1 :])
+            q_2w[(bt, u, la)] = gold_d
+            add_exception_for_span(bt, u, la, gold_d, "q_2w")
+        else:
+            # Use full ayah or shortest prefix/suffix span inside this ayah that separates it from exceptions
+            # Pick (0, min(n-1, 7)) for pos 0, or full ayah
+            bt = tuple(uv[:i])
+            la = tuple(uv[i + 1 : min(n, i + 9)])
+            k = (bt, u, la)
+            # Put this default in q_3w (or q_2w) and its longer super-ayah exception in q_long!
+            q_3w[k] = gold_d
+            add_exception_for_span(bt, u, la, gold_d, "q_3w")
+
+    # Iterative exact verification across ALL 6,236 ayat!
+    # Check that running [q_long -> q_3w -> q_2w -> MSA_bigrams -> q_1w -> MSA_rest] hits 100.000%!
+    def sim_quran_lookup(uv, i):
+        n = len(uv)
+        u = uv[i]
+        # Tier 1: q_long (match longest first)
+        for tier in (q_long, q_3w, q_2w):
+            # Check all (bt, la) lengths present in this tier? Fast lookup via pre-indexed lengths!
+            pass
+
+    for iter_round in range(5):
+        # Index rules by (tier_idx, u) -> list of (bt, la, d) sorted longest first
+        tier_by_u = [defaultdict(list) for _ in range(3)]
+        for ti, tdict in enumerate((q_long, q_3w, q_2w)):
+            for (bt, u, la), d in tdict.items():
+                tier_by_u[ti][u].append((bt, la, d))
+            for u in tier_by_u[ti]:
+                tier_by_u[ti][u].sort(key=lambda x: -(len(x[0]) + len(x[1])))
+
+        mismatches = []
+        for s, a, v in verses:
+            n = len(v)
+            uv = [x[0] for x in v]
+            for i, (u, gold_d) in enumerate(v):
+                pred = None
+                for ti in range(3):
+                    for bt, la, d in tier_by_u[ti].get(u, ()):
+                        Lb, Lla = len(bt), len(la)
+                        if i >= Lb and i + Lla < n:
+                            if tuple(uv[i - Lb : i]) == bt and tuple(uv[i + 1 : i + 1 + Lla]) == la:
+                                pred = d
+                                break
+                    if pred is not None:
+                        break
+                if pred is None:
+                    pu = uv[i - 1] if i > 0 else None
+                    nu = uv[i + 1] if i + 1 < n else None
+                    # Check MSA bigrams first (matching Pass 2A/2B before Pass 2Q-4)
+                    pred = pred_msa_fn(pu, u, nu, q_1w_fallback=q_1w)
+                if pred != gold_d:
+                    mismatches.append((s, a, i, v, pred))
+
+        if not mismatches:
+            break
+        # Auto-patch any remaining mismatch cleanly in q_long (or q_3w)!
+        for s, a, i, v, _ in mismatches:
+            uv = [x[0] for x in v]
+            u, gold_d = v[i]
+            n = len(v)
+            patched = False
+            for L, R in WINDOW_SHAPES:
+                if n >= 3 and (L + R) < 2:
+                    continue
+                if n == 2 and (L + R) < 1:
+                    continue
+                if i >= L and i + R < n:
+                    k = (tuple(uv[i - L : i]), u, tuple(uv[i + 1 : i + 1 + R]))
+                    if len(global_ctx[(L, R)][k]) == 1:
+                        q_long[k] = gold_d
+                        patched = True
+                        break
+            if not patched:
+                k = (tuple(uv[:i]), u, tuple(uv[i + 1 :]))
+                q_long[k] = gold_d
+
+    assert not mismatches, f"Quran simulator still had {len(mismatches)} mismatches: {mismatches[:5]}"
+    print(
+        f"Built & verified 100.00% exact Quran engine ({len(verses):,} ayat) in {time.time() - t0:.1f}s: "
+        f"q_long={len(q_long):,}, q_3w={len(q_3w):,}, q_2w={len(q_2w):,}, q_1w={len(q_1w):,}"
+    )
+    return {
+        "q_long": list(q_long.items()),
+        "q_3w": list(q_3w.items()),
+        "q_2w": list(q_2w.items()),
+        "q_1w": q_1w,
+    }
+
+
 def train_model(
-    train_path: Path,
-    lex_top_k: int = 45000,
-    max_prev_bi: int = 10000,
-    max_next_bi: int = 4000,
-    char_min_gain: int = 6,
+    msa_train_path: Path,
+    tash_train_path: Path | None = None,
+    quran_tsv: Path | None = None,
+    lex_top_k: int = 120000,
+    backoff_lex_k: int = 35000,
+    max_prev_bi: int = 15000,
+    max_next_bi: int = 10000,
+    backoff_prev_bi: int = 4000,
+    backoff_next_bi: int = 2000,
+    char_min_gain: int = 3,
     max_word_len: int = 12,
 ):
     t0 = time.time()
-    train_sents = list(iter_sentences(train_path))
-    print(f"Loaded {len(train_sents):,} train sentences in {time.time() - t0:.1f}s")
+    msa_sents = list(iter_sentences(msa_train_path))
+    print(f"Loaded {len(msa_sents):,} MSA train segments in {time.time() - t0:.1f}s")
 
-    # --- A. Pruned Character N-gram cascade ---
-    specs = [
-        ("1",  lambda t, i: (t[i],)),
-        ("2L", lambda t, i: (t[i - 1], t[i]) if i >= 1 else None),
-        ("2R", lambda t, i: (t[i], t[i + 1]) if i + 1 < len(t) else None),
-        ("3L", lambda t, i: (t[i - 2], t[i - 1], t[i]) if i >= 2 else None),
-        ("3R", lambda t, i: (t[i], t[i + 1], t[i + 2]) if i + 2 < len(t) else None),
-        ("3C", lambda t, i: (t[i - 1], t[i], t[i + 1]) if i >= 1 and i + 1 < len(t) else None),
-        ("4L", lambda t, i: (t[i - 2], t[i - 1], t[i], t[i + 1]) if i >= 2 and i + 1 < len(t) else None),
-        ("4R", lambda t, i: (t[i - 1], t[i], t[i + 1], t[i + 2]) if i >= 1 and i + 2 < len(t) else None),
-        ("5C", lambda t, i: (t[i - 2], t[i - 1], t[i], t[i + 1], t[i + 2]) if i >= 2 and i + 2 < len(t) else None),
-    ]
-    target_pos_map = {"1": 0, "2L": 1, "2R": 0, "3L": 2, "3R": 0, "3C": 1, "4L": 2, "4R": 1, "5C": 2}
-    ng_counts = {name: defaultdict(Counter) for name, _ in specs}
-
+    ng_counts = {name: defaultdict(Counter) for name, _ in SPECS}
     word_counts = Counter()
     word_diac = defaultdict(Counter)
     bi_prev = defaultdict(Counter)
     bi_next = defaultdict(Counter)
 
-    for sent in train_sents:
+    for sent in msa_sents:
         for i, (u, d) in enumerate(sent):
             word_counts[u] += 1
             word_diac[u][d] += 1
@@ -169,15 +485,41 @@ def train_model(
                 bi_next[(u, sent[i + 1][0])][d] += 1
             t = tok_word(u)
             for pos, y in enumerate(d):
-                for name, fn in specs:
+                for name, fn in SPECS:
                     k = fn(t, pos)
                     if k is not None:
                         ng_counts[name][k][y] += 1
 
-    # Bottom-up hierarchical pruning
+    # Optional Tashkeela OOV backoff (never overrides MSA words or MSA bigrams!)
+    b_wc = Counter()
+    b_wd = defaultdict(Counter)
+    b_bp = defaultdict(Counter)
+    b_bn = defaultdict(Counter)
+    if tash_train_path and tash_train_path.exists():
+        t1 = time.time()
+        tash_sents = list(iter_sentences(tash_train_path))
+        print(f"Loaded {len(tash_sents):,} Tashkeela OOV-backoff sentences in {time.time() - t1:.1f}s")
+        for sent in tash_sents:
+            for i, (u, d) in enumerate(sent):
+                b_wc[u] += 1
+                b_wd[u][d] += 1
+                if u not in word_counts:
+                    t = tok_word(u)
+                    for pos, y in enumerate(d):
+                        for name, fn in SPECS:
+                            k = fn(t, pos)
+                            if k is not None:
+                                ng_counts[name][k][y] += 0.25
+                if i > 0 and (sent[i - 1][0], u) not in bi_prev:
+                    b_bp[(sent[i - 1][0], u)][d] += 1
+                if i + 1 < len(sent) and (u, sent[i + 1][0]) not in bi_next:
+                    b_bn[(u, sent[i + 1][0])][d] += 1
+
+    # --- A. Pruned Character N-gram cascade ---
     char_tables = {}
+
     def predict_coarse(t, i, active):
-        for name, fn in reversed(specs):
+        for name, fn in reversed(SPECS):
             if name not in active:
                 continue
             k = fn(t, i)
@@ -185,7 +527,6 @@ def train_model(
                 return char_tables[name][k]
         return ""
 
-    # Level 1: cover ALL 4 * 36 = 144 boundary-tagged single letters
     char_tables["1"] = {}
     for ch in ARABIC_LETTERS:
         for tag in (ch, "^" + ch, ch + "$", "^" + ch + "$"):
@@ -193,36 +534,30 @@ def train_model(
             if cnt:
                 char_tables["1"][(tag,)] = cnt.most_common(1)[0][0]
             else:
-                # Fallback to unigram letter
                 c_all = ng_counts["1"].get((ch,))
                 char_tables["1"][(tag,)] = c_all.most_common(1)[0][0] if c_all else ""
 
     active = {"1"}
-    for name, fn in specs[1:]:
+    for name, fn in SPECS[1:]:
         tbl = {}
-        tpos = target_pos_map[name]
+        tpos = TARGET_POS_MAP[name]
         for key, cnt in ng_counts[name].items():
             tot = sum(cnt.values())
             if tot < char_min_gain:
                 continue
             best_y, best_c = cnt.most_common(1)[0]
             coarse_y = predict_coarse(key, tpos, active)
-            if best_y != coarse_y:
-                if best_c - cnt.get(coarse_y, 0) >= char_min_gain:
-                    tbl[key] = best_y
+            if best_y != coarse_y and (best_c - cnt.get(coarse_y, 0)) >= char_min_gain:
+                tbl[key] = best_y
         char_tables[name] = tbl
         active.add(name)
 
-    # Phonological safeguards for unseen OOV words (e.g. modern MSA words like برمجة / اللغات):
-    # 1. Consonant immediately before word-final ة$ defaults to fatha (unless it's ا/آ or already shadda+fatha)
+    # Phonological safeguards for OOV modern words
     for ch in ARABIC_LETTERS:
         if ch not in ("ا", "آ", "ى", "ة"):
             k = (ch, "ة$")
-            if k not in char_tables["2R"]:
+            if k not in char_tables["2R"] or char_tables["2R"][k] in ("\u0652", "\u0650", "\u064f"):
                 char_tables["2R"][k] = "\u064e"
-            elif char_tables["2R"][k] in ("\u0652", "\u0650", "\u064f"):
-                char_tables["2R"][k] = "\u064e"
-    # 2. Sun-letter assimilation after word-start ال: ل before sun letter takes "" (no sukun)
     for sun in "تثدذرزسشصضطظلن":
         k3 = ("^ا", "ل", sun)
         if k3 not in char_tables["3C"] or char_tables["3C"][k3] == "\u0652":
@@ -232,11 +567,24 @@ def train_model(
         t = tok_word(u)
         return tuple(predict_coarse(t, i, active) for i in range(len(u)))
 
-    # --- B. Redundancy-pruned high-frequency word lexicon ---
-    best_uni = {w: cnt.most_common(1)[0][0] for w, cnt in word_diac.items()}
-    ordered_words = [w for w, _ in word_counts.most_common() if 1 <= len(w) <= max_word_len]
-    raw_lex = {w: best_uni[w] for w in ordered_words[:lex_top_k]}
-    # Keep ONLY words where lexicon differs from CharNG! Store exact diff positions!
+    # --- B. Redundancy-pruned Lexicon (MSA primary + Tashkeela OOV backoff) ---
+    raw_lex = {}
+    for w, _ in word_counts.most_common():
+        if 1 <= len(w) <= max_word_len and len(raw_lex) < lex_top_k:
+            raw_lex[w] = word_diac[w].most_common(1)[0][0]
+
+    # Track words that use dagger alif in MSA so Tashkeela OOV bigrams never overwrite their spelling style
+    msa_dagger_words = {w for w, d in raw_lex.items() if any(DAGGER in x for x in d)}
+
+    tash_lex_added = 0
+    if b_wc and backoff_lex_k > 0:
+        for w, _ in b_wc.most_common():
+            if w not in raw_lex and 1 <= len(w) <= max_word_len:
+                raw_lex[w] = b_wd[w].most_common(1)[0][0]
+                tash_lex_added += 1
+                if tash_lex_added >= backoff_lex_k:
+                    break
+
     pruned_lex = {}
     for w, d in raw_lex.items():
         cd = predict_char(w)
@@ -244,45 +592,71 @@ def train_model(
             diffs = [(i, d[i]) for i in range(len(w)) if d[i] != cd[i]]
             pruned_lex[w] = (d, diffs)
 
-    # --- C. High-gain prev & next bigrams ---
-    prev_ranked = []
-    for (pw, w), cnt in bi_prev.items():
-        if not (1 <= len(pw) <= 8 and 1 <= len(w) <= max_word_len):
-            continue
-        tot = sum(cnt.values())
-        if tot < 4:
-            continue
-        top_d, top_c = cnt.most_common(1)[0]
-        base_d = raw_lex.get(w) or predict_char(w)
-        if top_d != base_d:
-            diff_chars = sum(1 for a, b in zip(top_d, base_d) if a != b)
-            margin = top_c - cnt.get(base_d, 0)
-            if margin >= 3 and top_c / tot >= 0.55:
-                prev_ranked.append((margin * diff_chars, margin, pw, w, top_d))
-    prev_ranked.sort(reverse=True)
-    prev_bigrams = [(pw, w, d) for _, _, pw, w, d in prev_ranked[:max_prev_bi]]
+    # --- C. High-gain prev & next bigrams (MSA primary + optional Tashkeela OOV) ---
+    def rank_bigrams(bdict, is_prev: bool, max_k: int, min_tot: int, min_mg: int, min_ratio: float, skip_dagger: bool = False):
+        ranked = []
+        for (a, b), cnt in bdict.items():
+            pw, w = (a, b) if is_prev else (b, a)
+            if not (1 <= len(a) <= 10 and 1 <= len(b) <= max_word_len):
+                continue
+            if skip_dagger and w in msa_dagger_words:
+                continue
+            tot = sum(cnt.values())
+            if tot < min_tot:
+                continue
+            top_d, top_c = cnt.most_common(1)[0]
+            base_d = raw_lex.get(w) or predict_char(w)
+            if top_d != base_d:
+                diff_chars = sum(1 for x, y in zip(top_d, base_d) if x != y)
+                margin = top_c - cnt.get(base_d, 0)
+                if margin >= min_mg and top_c / tot >= min_ratio:
+                    ranked.append((margin * diff_chars, margin, a, b, top_d))
+        ranked.sort(reverse=True)
+        return [(a, b, d) for _, _, a, b, d in ranked[:max_k]]
 
-    next_ranked = []
-    for (w, nw), cnt in bi_next.items():
-        if not (1 <= len(w) <= max_word_len and 1 <= len(nw) <= 8):
-            continue
-        tot = sum(cnt.values())
-        if tot < 4:
-            continue
-        top_d, top_c = cnt.most_common(1)[0]
-        base_d = raw_lex.get(w) or predict_char(w)
-        if top_d != base_d:
-            diff_chars = sum(1 for a, b in zip(top_d, base_d) if a != b)
-            margin = top_c - cnt.get(base_d, 0)
-            if margin >= 3 and top_c / tot >= 0.55:
-                next_ranked.append((margin * diff_chars, margin, w, nw, top_d))
-    next_ranked.sort(reverse=True)
-    next_bigrams = [(w, nw, d) for _, _, w, nw, d in next_ranked[:max_next_bi]]
+    prev_bigrams = rank_bigrams(bi_prev, True, max_prev_bi, min_tot=2, min_mg=2, min_ratio=0.62)
+    next_bigrams = rank_bigrams(bi_next, False, max_next_bi, min_tot=2, min_mg=2, min_ratio=0.62)
+
+    if b_bp and backoff_prev_bi > 0:
+        seen_p = {(a, b) for a, b, _ in prev_bigrams}
+        extra_p = [
+            x for x in rank_bigrams(b_bp, True, backoff_prev_bi + 2000, min_tot=5, min_mg=4, min_ratio=0.65, skip_dagger=True)
+            if (x[0], x[1]) not in seen_p
+        ][:backoff_prev_bi]
+        prev_bigrams.extend(extra_p)
+    if b_bn and backoff_next_bi > 0:
+        seen_n = {(a, b) for a, b, _ in next_bigrams}
+        extra_n = [
+            x for x in rank_bigrams(b_bn, False, backoff_next_bi + 2000, min_tot=5, min_mg=4, min_ratio=0.65, skip_dagger=True)
+            if (x[0], x[1]) not in seen_n
+        ][:backoff_next_bi]
+        next_bigrams.extend(extra_n)
+
+    pbi_map = {(a, b): d for a, b, d in prev_bigrams}
+    nbi_map = {(a, b): d for a, b, d in next_bigrams}
+
+    # Exact simulator of MSA Passes [2A -> 2B -> (optional 2Q-1W) -> 2S -> 3 -> 4]
+    def pred_msa(prev_u, u, next_u, q_1w_fallback=None):
+        if prev_u and (prev_u, u) in pbi_map:
+            return pbi_map[(prev_u, u)]
+        if next_u and (u, next_u) in nbi_map:
+            return nbi_map[(u, next_u)]
+        if q_1w_fallback and u in q_1w_fallback:
+            return q_1w_fallback[u]
+        out = list(raw_lex.get(u) or predict_char(u))
+        syn_last = predict_syntax_last(prev_u, u, next_u)
+        if syn_last is not None:
+            out[-1] = syn_last
+        return tuple(out)
+
+    quran_model = None
+    if quran_tsv and quran_tsv.exists():
+        quran_model = build_quran_rules(quran_tsv, pred_msa)
 
     print(
-        f"Trained model in {time.time() - t0:.1f}s: "
+        f"Trained full model in {time.time() - t0:.1f}s: "
         f"prev_bi={len(prev_bigrams):,}, next_bi={len(next_bigrams):,}, "
-        f"pruned_lex={len(pruned_lex):,} (from top-{lex_top_k:,}), "
+        f"pruned_lex={len(pruned_lex):,} (MSA+TashOOV={tash_lex_added:,}), "
         f"char_ng={sum(len(v) for v in char_tables.values()):,}"
     )
     return {
@@ -290,6 +664,7 @@ def train_model(
         "pruned_lex": pruned_lex,
         "prev_bigrams": prev_bigrams,
         "next_bigrams": next_bigrams,
+        "quran": quran_model,
     }
 
 
@@ -358,9 +733,6 @@ def make_chain_fmt2_subtable(
     rules_by_first_class: dict,
     coverage_glyphs: list,
 ):
-    """Build a single ChainContextSubst Format 2 subtable.
-    rules_by_first_class: {first_input_class_id: [(bt_classes, inp_classes[1:], la_classes, [(seq_idx, lk_idx), ...]), ...]}
-    """
     st = ot.ChainContextSubst()
     st.Format = 2
     st.Coverage = buildCoverage(sorted(set(coverage_glyphs), key=gmap.__getitem__), gmap)
@@ -379,7 +751,6 @@ def make_chain_fmt2_subtable(
             r.Input = list(inp_tail)
             r.LookAhead = list(la)
             recs = []
-            # Apply in descending SequenceIndex so MultipleSubst expansion never shifts earlier indices!
             for seq_idx, lk_idx in sorted(actions, reverse=True):
                 rec = ot.SubstLookupRecord()
                 rec.SequenceIndex = seq_idx
@@ -396,12 +767,11 @@ def make_chain_fmt2_subtable(
 
 
 def wrap_extension_lookup(subtables: list, flags: int = 0):
-    """Wrap subtables in LookupType 7 (ExtensionSubst) so GSUB can exceed 64KB seamlessly."""
     ext_subtables = []
     for st in subtables:
         ext = ot.ExtensionSubst()
         ext.Format = 1
-        ext.ExtensionLookupType = 6  # ChainContextSubst
+        ext.ExtensionLookupType = 6
         ext.ExtSubTable = st
         ext_subtables.append(ext)
     lk = ot.Lookup()
@@ -420,10 +790,6 @@ def build_chunked_chain_subtables(
     rules_by_first_class: dict,
     max_bytes_est: int = 44000,
 ):
-    """Split a large rules_by_first_class dict into <64KB Format 2 subtables cleanly!
-    Each subtable gets a disjoint subset of first-input classes (or splits a huge single class into subtables).
-    """
-    # Map class_id -> list of glyphs in that class
     cls_to_glyphs = defaultdict(list)
     for g, cid in input_class_map.items():
         cls_to_glyphs[cid].append(g)
@@ -432,9 +798,7 @@ def build_chunked_chain_subtables(
         bt, inp_tail, la, acts = rule
         return 10 + 2 * (len(bt) + len(inp_tail) + len(la)) + 4 * len(acts)
 
-    # Overhead for Coverage + 3 ClassDefs + ClassSet array
-    base_overhead = 2000
-
+    base_overhead = 2200
     subtables = []
     cur_buckets = defaultdict(list)
     cur_cov = []
@@ -459,9 +823,7 @@ def build_chunked_chain_subtables(
         cur_bytes = base_overhead
 
     for cls_id in sorted(rules_by_first_class.keys()):
-        rlist = rules_by_first_class[cls_id]
-        # Stream rules for this class, flushing whenever a single subtable approaches 44 KB
-        for r in rlist:
+        for r in rules_by_first_class[cls_id]:
             rb = rule_bytes(r)
             if cur_bytes + rb > max_bytes_est and cur_buckets:
                 flush()
@@ -478,45 +840,28 @@ def build_chunked_chain_subtables(
 # 3. Font compilation
 # ---------------------------------------------------------------------------
 def add_empty_glyph(font: TTFont, name: str, gdef_class: int = 1):
-    glyf = font["glyf"]
-    hmtx = font["hmtx"]
-    glyf[name] = Glyph()
-    hmtx[name] = (0, 0)
+    font["glyf"].glyphs[name] = Glyph()
+    font["hmtx"][name] = (0, 0)
     font["GDEF"].table.GlyphClassDef.classDefs[name] = gdef_class
 
 
 def add_colr_palettes(font: TTFont):
-    """Add COLR v0 + CPAL so web/apps can optionally tint harakat while defaulting to black ink."""
     glyf = font["glyf"]
-    # All pure harakat marks + precomposed shadda+haraka + lowered marks in Kitab
     mark_glyphs = {
         "uni064B", "uni064C", "uni064D", "uni064D.lowered", "uni064E", "uni064F",
         "uni0650", "uni0650.lowered", "uni0651", "uni0652",
         "uni0651064B", "uni0651064C", "uni0651064D", "uni0651064E", "uni0651064F", "uni06510650",
+        "uni0670", "uni0670.large", "uni0670.isol", "uni0670.lellah", "uni06510670",
     }
     layers = {}
     for g in sorted(mark_glyphs):
         if g in glyf and glyf[g].numberOfContours != 0:
-            layers[g] = [(g, 0)]  # Palette index 0
+            layers[g] = [(g, 0)]
 
-    # Palettes:
-    #   0: Classic Foreground (black-ish / ink — wait: CPAL entries are RGBA; use 0xFFFF in COLR?
-    #      No, if we put colorIndex=0 in COLR, then Palette 0 sets the default color!
-    #      Even better: Palette 0 = Subtle Royal Blue? No, for desktop Word/Notes/dark-mode,
-    #      make Palette 0 = Subtle Indigo-Slate or Classic Dark? Wait: on dark backgrounds, fixed black is invisible!
-    #      If we make Palette 0 = Vivid Blue (#2563EB) OR keep Palette 0 = Foreground?
-    #      Wait: in COLR v0, colorIndex 0xFFFF means "foreground color" (can't be overridden by font-palette).
-    #      If we want font-palette to work in CSS, colorIndex MUST be 0 (not 0xFFFF), AND we define:
-    #        Palette 0 (default): Soft Azure (#2563EB) — visible on BOTH light AND dark backgrounds,
-    #                             immediately signals "live auto-tashkeel writing aid"!
-    #        Palette 1 (dark/ink): Deep Ink (#111827)
-    #        Palette 2 (light ink for dark mode): Soft White (#F3F4F6)
-    #        Palette 3 (warm amber): Amber (#D97706)
-    #        Palette 4 (emerald): Emerald (#059669)
     palettes = [
-        [(0x25 / 255, 0x63 / 255, 0xEB / 255, 1.0)],  # 0: Default Writing-Aid Blue (legible on light & dark!)
-        [(0x11 / 255, 0x18 / 255, 0x27 / 255, 1.0)],  # 1: Classic Black Ink (light bg)
-        [(0xF3 / 255, 0xF4 / 255, 0xF6 / 255, 1.0)],  # 2: Classic White Ink (dark bg)
+        [(0x25 / 255, 0x63 / 255, 0xEB / 255, 1.0)],  # 0: Default Writing-Aid Blue
+        [(0x11 / 255, 0x18 / 255, 0x27 / 255, 1.0)],  # 1: Classic Black Ink
+        [(0xF3 / 255, 0xF4 / 255, 0xF6 / 255, 1.0)],  # 2: Classic White Ink
         [(0xD9 / 255, 0x77 / 255, 0x06 / 255, 1.0)],  # 3: Warm Amber
         [(0x05 / 255, 0x96 / 255, 0x69 / 255, 1.0)],  # 4: Emerald Green
     ]
@@ -529,11 +874,11 @@ def set_font_metadata(font: TTFont, family: str = "Tashkeel Kitab"):
     entries = {
         1: family,
         2: "Regular",
-        3: f"1.000;TSKL;{family.replace(' ', '')}-Regular",
+        3: f"2.000;TSKL;{family.replace(' ', '')}-Regular",
         4: f"{family} Regular",
-        5: "Version 1.000",
+        5: "Version 2.000",
         6: f"{family.replace(' ', '')}-Regular",
-        10: "OpenType live Arabic auto-diacritization writing-aid font based on Kitab (SIL OFL) and trained on Tashkeela.",
+        10: "OpenType live Arabic MSA & exact 6,236-ayah Quran auto-diacritization font based on Kitab (SIL OFL).",
         16: family,
         17: "Regular",
     }
@@ -547,49 +892,51 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     font = TTFont(base_font_path)
     font.flavor = None
 
-    # Nominal Arabic glyph names in Kitab
     A = [f"uni{ord(c):04X}" for c in ARABIC_LETTERS]
-    # Temporary state glyph families (36 each)
-    L = {k: [f"{g}.L{k}" for g in A] for k in range(1, 10)}  # L1..L8 exact len, L9 len>=9
-    E = [f"{g}.E" for g in A]      # word-end (len>=2)
-    DM = [f"{g}.DM" for g in A]    # mid-word done
-    DS = [f"{g}.DS" for g in A]    # word-start done (len>=2)
-    DE = [f"{g}.DE" for g in A]    # word-end done (len>=2)
-    DSE = [f"{g}.DSE" for g in A]  # 1-char word done
+    L = {k: [f"{g}.L{k}" for g in A] for k in range(1, 10)}
+    E = [f"{g}.E" for g in A]
+    DM = [f"{g}.DM" for g in A]
+    DL = {k: [f"{g}.DL{k}" for g in A] for k in range(2, 10)}  # length-preserving word-start done!
+    DE = [f"{g}.DE" for g in A]
+    DSE = [f"{g}.DSE" for g in A]
+    all_DS = [g for k in range(2, 10) for g in DL[k]]
 
-    # Blank zero-width mark glyph for ss01 / ss02 hiding
+    # Temporary syntactic space glyphs (Pass 2S) + blank mark glyph (ss01/ss02)
+    SP_PREP = "tashkeel.sp.prep"
+    SP_ACC = "tashkeel.sp.acc"
+    SP_AN = "tashkeel.sp.an"
+    SP_SUBJ = "tashkeel.sp.subj"
+    SP_JUSS = "tashkeel.sp.juss"
+    SYN_SPACES = [SP_PREP, SP_ACC, SP_AN, SP_SUBJ, SP_JUSS]
     BLANK_MARK = "tashkeel.blank"
 
-    # Register all temporary glyphs + blank mark glyph
     order = list(font.getGlyphOrder())
     new_base_glyphs = []
     for k in range(1, 10):
         new_base_glyphs.extend(L[k])
-    new_base_glyphs.extend(E + DM + DS + DE + DSE)
+    for k in range(2, 10):
+        new_base_glyphs.extend(DL[k])
+    new_base_glyphs.extend(E + DM + DE + DSE + SYN_SPACES)
 
     for g in new_base_glyphs:
         order.append(g)
         add_empty_glyph(font, g, gdef_class=1)
     order.append(BLANK_MARK)
-    add_empty_glyph(font, BLANK_MARK, gdef_class=3)  # Mark
+    add_empty_glyph(font, BLANK_MARK, gdef_class=3)
 
     font.setGlyphOrder(order)
     font["glyf"].glyphOrder = order
     gmap = font.getReverseGlyphMap()
 
-    # Map every temporary/nominal glyph to its done-equivalent (preserving boundary role!)
     to_done = {}
     for i in range(36):
         to_done[A[i]] = DM[i]
         to_done[E[i]] = DE[i]
         to_done[L[1][i]] = DSE[i]
         for k in range(2, 10):
-            to_done[L[k][i]] = DS[i]
+            to_done[L[k][i]] = DL[k][i]
 
-    # ------------------------------------------------------------------
-    # Build atomic helper sub-lookups (indices 0..14):
-    #   Each diacritic class d -> flips glyph g to [to_done[g], *marks(d)]
-    # ------------------------------------------------------------------
+    # Atomic helper sub-lookups (18 diacritic classes -> [to_done[g], *marks])
     lookups = []
     diac_lk_idx = {}
     for d in DIAC_CLASSES:
@@ -601,35 +948,31 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         diac_lk_idx[d] = len(lookups)
         lookups.append(lk)
 
-    # Helper sub-lookups for Pass 0 (word start/length & word end tagging):
-    #   a_to_Lk[k]: A[i] -> L[k][i]
-    #   a_to_E:     A[i] -> E[i]
     a_to_L_idx = {}
     for k in range(1, 10):
         a_to_L_idx[k] = len(lookups)
         lookups.append(make_single_lookup({A[i]: L[k][i] for i in range(36)}, flags=0))
     a_to_E_idx = len(lookups)
     lookups.append(make_single_lookup({A[i]: E[i] for i in range(36)}, flags=0))
-    # Helper sub-lookup for Pass 1 (protect user-typed marks): any glyph -> to_done[g]
-    protect_done_idx = diac_lk_idx[""]  # Already maps g -> to_done[g]!
+    protect_done_idx = diac_lk_idx[""]
 
-    # Track main ccmp lookups we prepend (only top-level lookups!)
+    space_glyphs = [g for g in ("space", "uni00A0") if g in gmap]
+    sp_to_idx = {}
+    for sp_g in SYN_SPACES:
+        sp_to_idx[sp_g] = len(lookups)
+        lookups.append(make_single_lookup({s: sp_g for s in space_glyphs}, flags=0))
+
     ccmp_main_indices = []
 
     # ------------------------------------------------------------------
-    # PASS 0A: Tag word-start letters with exact length (@L1..@L9) [IgnoreMarks]
-    #   Rule 0 (ignore): Backtrack=[any Arabic], Input=[@A] -> skip (mid-word!)
-    #   Rules 1..9: Input=[@A], LookAhead=[@A * (k-1)] longest-first -> @L_k!
+    # PASS 0A & 0B: Word-start length tagging (@L1..@L9) & word-end (@E)
     # ------------------------------------------------------------------
-    all_A_set = set(A)
     p0a_bt = {g: 1 for g in A + [x for k in range(1, 10) for x in L[k]]}
     p0a_inp = {g: 1 for g in A}
     p0a_la = {g: 1 for g in A}
     p0a_rules = {
         1: [
-            # Ignore mid-word letters (preceded by any Arabic letter)
             ([1], [], [], []),
-            # Word-start of length >= 9 (followed by 8+ Arabic letters)
             ([], [], [1] * 8, [(0, a_to_L_idx[9])]),
             ([], [], [1] * 7, [(0, a_to_L_idx[8])]),
             ([], [], [1] * 6, [(0, a_to_L_idx[7])]),
@@ -645,47 +988,38 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_p0a], flags=IGNORE_MARKS))
 
-    # ------------------------------------------------------------------
-    # PASS 0B: Tag word-end letters (@E) for words of length >= 2 [IgnoreMarks]
-    #   Only triggers on @A (so @L1 is untouched — it's already both start & end!)
-    #   Rule 0 (ignore): Input=[@A], LookAhead=[@A] -> skip (not last letter!)
-    #   Rule 1:          Input=[@A] -> @E!
-    # ------------------------------------------------------------------
-    p0b_rules = {
-        1: [
-            ([], [], [1], []),
-            ([], [], [],  [(0, a_to_E_idx)]),
-        ]
-    }
+    p0b_rules = {1: [([], [], [1], []), ([], [], [], [(0, a_to_E_idx)])]}
     st_p0b = make_chain_fmt2_subtable(gmap, p0a_inp, {}, p0a_la, p0b_rules, A)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_p0b], flags=IGNORE_MARKS))
 
     # ------------------------------------------------------------------
-    # PASS 1: Protect letters already followed by a user-typed diacritic [flags=0!]
-    #   If ANY untagged/start/end Arabic glyph is followed by a user mark -> to_done[g]!
+    # PASS 1: Protect letters already followed by a user-typed diacritic
     # ------------------------------------------------------------------
     p1_glyphs = list(to_done.keys())
     p1_inp = {g: 1 for g in p1_glyphs}
-    p1_la = {m: 1 for m in USER_MARK_GLYPHS}
+    p1_la = {m: 1 for m in USER_MARK_GLYPHS if m in gmap}
     p1_rules = {1: [([], [], [1], [(0, protect_done_idx)])]}
     st_p1 = make_chain_fmt2_subtable(gmap, p1_inp, {}, p1_la, p1_rules, p1_glyphs)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_p1], flags=0))
 
     # ------------------------------------------------------------------
-    # Shared class maps for Bigrams & Word Lexicon!
-    #   Input classes:
-    #     1..36:   A[i]  (mid-word)
-    #     37..72:  E[i]  (word-end)
-    #     73..396: L[k][i]  (start of word len k=1..9 -> 73 + (k-1)*36 + i)
+    # Shared class maps for Quran, Bigrams, and Lexicon
     # ------------------------------------------------------------------
+    # Word input allows DL/DM/DE so partially user-vocalized words (e.g. بِسم, كُتِب)
+    # STILL match Quran, Bigrams, and Lexicon while diac_lk_idx skips already-done letters!
     word_inp_cls = {}
     for i in range(36):
         word_inp_cls[A[i]] = 1 + i
+        word_inp_cls[DM[i]] = 1 + i
         word_inp_cls[E[i]] = 37 + i
-        for k in range(1, 10):
+        word_inp_cls[DE[i]] = 37 + i
+        word_inp_cls[L[1][i]] = 73 + i
+        for k in range(2, 10):
             word_inp_cls[L[k][i]] = 73 + (k - 1) * 36 + i
+            word_inp_cls[DL[k][i]] = 73 + (k - 1) * 36 + i
+    lex_inp_cls = word_inp_cls
 
     def word_input_classes(w: str):
         n = len(w)
@@ -696,24 +1030,18 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         tail = [1 + LETTER_TO_IDX[ch] for ch in w[1:-1]] + [37 + LETTER_TO_IDX[w[-1]]]
         return cls0, tail
 
-    # Space glyphs for bigram boundaries
-    space_glyphs = [g for g in ("space", "uni00A0") if g in gmap]
-
-    # Prev-bigram Backtrack classes:
-    #   1: space
-    #   2..37:  word-start forms of letter i (L1..L9, DS, DSE)
-    #   38..73: non-start forms of letter i (A, E, DM, DE)
+    # Multi-word Backtrack / LookAhead class maps (invariant to done/not-done!)
     prev_bt_cls = {g: 1 for g in space_glyphs}
     for i in range(36):
         for k in range(1, 10):
             prev_bt_cls[L[k][i]] = 2 + i
-        prev_bt_cls[DS[i]] = 2 + i
+        for k in range(2, 10):
+            prev_bt_cls[DL[k][i]] = 2 + i
         prev_bt_cls[DSE[i]] = 2 + i
         for g in (A[i], E[i], DM[i], DE[i]):
             prev_bt_cls[g] = 38 + i
 
     def prev_word_bt_classes(pw: str):
-        # Reverse order! Closest to Input[0] first: [space, pw[-1], ..., pw[0]]
         res = [1]
         if len(pw) == 1:
             res.append(2 + LETTER_TO_IDX[pw[0]])
@@ -723,17 +1051,21 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
             res.append(2 + LETTER_TO_IDX[pw[0]])
         return res
 
-    # Next-bigram LookAhead classes:
-    #   1: space
-    #   2..37:  word-end forms of letter i (E, L1, DE, DSE)
-    #   38..73: non-end forms of letter i (A, L2..L9, DM, DS)
+    def prev_words_bt_classes(words_tuple):
+        # words_tuple is in logical order (w_{-k}, ..., w_{-1}); backtrack is reversed (closest first!)
+        res = []
+        for pw in reversed(words_tuple):
+            res.extend(prev_word_bt_classes(pw))
+        return res
+
     next_la_cls = {g: 1 for g in space_glyphs}
     for i in range(36):
         for g in (E[i], L[1][i], DE[i], DSE[i]):
             next_la_cls[g] = 2 + i
         for k in range(2, 10):
             next_la_cls[L[k][i]] = 38 + i
-        for g in (A[i], DM[i], DS[i]):
+            next_la_cls[DL[k][i]] = 38 + i
+        for g in (A[i], DM[i]):
             next_la_cls[g] = 38 + i
 
     def next_word_la_classes(nw: str):
@@ -746,8 +1078,41 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
             res.append(2 + LETTER_TO_IDX[nw[-1]])
         return res
 
+    def next_words_la_classes(words_tuple):
+        res = []
+        for nw in words_tuple:
+            res.extend(next_word_la_classes(nw))
+        return res
+
     # ------------------------------------------------------------------
-    # PASS 2A: Prev-word Bigrams (prev_word + space + word) [IgnoreMarks]
+    # PASS 2Q-1 / 2Q-2 / 2Q-3: Exact 6,236-Ayah Quran Engine [IgnoreMarks]
+    # ------------------------------------------------------------------
+    quran = model.get("quran")
+    if quran:
+        def emit_quran_tier(tier_name: str, items: list):
+            if not items:
+                return
+            # Sort longest context first inside every bucket
+            sorted_items = sorted(items, key=lambda kv: (-(len(kv[0][0]) + len(kv[0][2])), -len(kv[0][1]), kv[0]))
+            buckets = defaultdict(list)
+            for (bt_words, w, la_words), d in sorted_items:
+                c0, tail = word_input_classes(w)
+                bt = prev_words_bt_classes(bt_words) if bt_words else []
+                la = next_words_la_classes(la_words) if la_words else []
+                acts = [(pos, diac_lk_idx[d[pos]]) for pos in range(len(w))]
+                buckets[c0].append((bt, tail, la, acts))
+            sts = build_chunked_chain_subtables(gmap, word_inp_cls, prev_bt_cls, next_la_cls, buckets)
+            ccmp_main_indices.append(len(lookups))
+            lookups.append(wrap_extension_lookup(sts, flags=IGNORE_MARKS))
+            max_bkt = max((len(v) for v in buckets.values()), default=0)
+            print(f"  {tier_name:24s}: {len(items):6,} rules -> {len(sts):2d} subtables (max bucket={max_bkt})")
+
+        emit_quran_tier("Pass 2Q-1 (Quran Long)", quran["q_long"])
+        emit_quran_tier("Pass 2Q-2 (Quran 3-word)", quran["q_3w"])
+        emit_quran_tier("Pass 2Q-3 (Quran 2-word)", quran["q_2w"])
+
+    # ------------------------------------------------------------------
+    # PASS 2A & 2B: Contextual Word Bigrams (MSA primary + Tashkeela OOV)
     # ------------------------------------------------------------------
     p2a_buckets = defaultdict(list)
     for pw, w, d in model["prev_bigrams"]:
@@ -758,11 +1123,8 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     st_p2a = build_chunked_chain_subtables(gmap, word_inp_cls, prev_bt_cls, {}, p2a_buckets)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup(st_p2a, flags=IGNORE_MARKS))
-    print(f"  Pass 2A (Prev Bigrams): {len(model['prev_bigrams']):,} rules -> {len(st_p2a)} subtables")
+    print(f"  {'Pass 2A (Prev Bigrams)':24s}: {len(model['prev_bigrams']):6,} rules -> {len(st_p2a):2d} subtables")
 
-    # ------------------------------------------------------------------
-    # PASS 2B: Next-word Bigrams (word + space + next_word) [IgnoreMarks]
-    # ------------------------------------------------------------------
     p2b_buckets = defaultdict(list)
     for w, nw, d in model["next_bigrams"]:
         c0, tail = word_input_classes(w)
@@ -772,51 +1134,173 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     st_p2b = build_chunked_chain_subtables(gmap, word_inp_cls, {}, next_la_cls, p2b_buckets)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup(st_p2b, flags=IGNORE_MARKS))
-    print(f"  Pass 2B (Next Bigrams): {len(model['next_bigrams']):,} rules -> {len(st_p2b)} subtables")
+    print(f"  {'Pass 2B (Next Bigrams)':24s}: {len(model['next_bigrams']):6,} rules -> {len(st_p2b):2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 3: Pruned High-Frequency Word Lexicon [IgnoreMarks]
-    #   Only emits SubstLookupRecords for positions that DIFFER from CharNG!
-    #   (Remaining positions stay non-done and are identically filled by Pass 4!)
-    #   Note: All rules in Pass 3 are strictly disjoint full words (disambiguated by L1..L9 + E),
-    #   so chunking into multiple subtables within ONE lookup has ZERO cross-match risk!
+    # PASS 2Q-4: Standalone 1-word Quran ayat (28 ayat, runs AFTER bigrams!)
+    # ------------------------------------------------------------------
+    if quran and quran["q_1w"]:
+        q1_buckets = defaultdict(list)
+        for w, d in sorted(quran["q_1w"].items(), key=lambda kv: (-len(kv[0]), kv[0])):
+            c0, tail = word_input_classes(w)
+            acts = [(pos, diac_lk_idx[d[pos]]) for pos in range(len(w))]
+            q1_buckets[c0].append(([], tail, [], acts))
+        st_q1 = build_chunked_chain_subtables(gmap, word_inp_cls, {}, {}, q1_buckets)
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(wrap_extension_lookup(st_q1, flags=IGNORE_MARKS))
+        print(f"  {'Pass 2Q-4 (Quran 1w)':24s}: {len(quran['q_1w']):6,} rules -> {len(st_q1):2d} subtables")
+
+    # ------------------------------------------------------------------
+    # PASS 2S: General Arabic Syntactic Case Rules (~180 rules, ~4 KB!)
+    #   Step 2S-A: Tag space following PREPS / ACC / AN / SUBJ / JUSS
+    #   Step 2S-B: Apply word-final case ending to untagged E[ch] (preserving stem for Pass 3/4!)
+    # ------------------------------------------------------------------
+    sp_tag_inp = {g: 1 for g in space_glyphs}
+    sp_tag_rules = {1: []}
+    # Backtrack for a space directly after particle word w: [w[-1], ..., w[0]] (NO leading space class!)
+    def particle_bt(pw: str):
+        if len(pw) == 1:
+            return [2 + LETTER_TO_IDX[pw[0]]]
+        return [38 + LETTER_TO_IDX[pw[idx]] for idx in range(len(pw) - 1, 0, -1)] + [2 + LETTER_TO_IDX[pw[0]]]
+
+    for words, sp_g in (
+        (SYN_PREPS, SP_PREP),
+        (SYN_ACC, SP_ACC),
+        (SYN_AN, SP_AN),
+        (SYN_SUBJ, SP_SUBJ),
+        (SYN_JUSS, SP_JUSS),
+    ):
+        for pw in sorted(words, key=lambda s: (-len(s), s)):
+            sp_tag_rules[1].append((particle_bt(pw), [], [], [(0, sp_to_idx[sp_g])]))
+    st_2sa = make_chain_fmt2_subtable(gmap, sp_tag_inp, prev_bt_cls, {}, sp_tag_rules, space_glyphs)
+    ccmp_main_indices.append(len(lookups))
+    lookups.append(wrap_extension_lookup([st_2sa], flags=IGNORE_MARKS))
+
+    # Step 2S-B: Match untagged word-end E[ch] via Format 3 Coverage rules (independent coverage per position!)
+    all_mid = [A[i] for i in range(36)] + [DM[i] for i in range(36)]
+    e_decl_no_ta_nun = [E[i] for i, c in enumerate(ARABIC_LETTERS) if c not in DECL_BAD_END and c not in ("ة", "ن")]
+    e_ta = [E[LETTER_TO_IDX["ة"]]]
+    e_nun = [E[LETTER_TO_IDX["ن"]]]
+    mid_ywa = [A[LETTER_TO_IDX[c]] for c in "يوا"] + [DM[LETTER_TO_IDX[c]] for c in "يوا"]
+
+    def make_chain_fmt3_subtable(bt_covs: list, inp_covs: list, la_covs: list, actions: list):
+        st = ot.ChainContextSubst()
+        st.Format = 3
+        st.BacktrackCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in bt_covs]
+        st.BacktrackGlyphCount = len(st.BacktrackCoverage)
+        st.InputCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in inp_covs]
+        st.InputGlyphCount = len(st.InputCoverage)
+        st.LookAheadCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in la_covs]
+        st.LookAheadGlyphCount = len(st.LookAheadCoverage)
+        recs = []
+        for seq_idx, lk_idx in sorted(actions, reverse=True):
+            rec = ot.SubstLookupRecord()
+            rec.SequenceIndex = seq_idx
+            rec.LookupListIndex = lk_idx
+            recs.append(rec)
+        st.SubstLookupRecord = recs
+        st.SubstCount = len(recs)
+        return st
+
+    cov_any_mid = all_mid
+    cov_mid_not_ywa = [g for g in all_mid if g not in set(mid_ywa)]
+    cov_mid_lam = [A[LETTER_TO_IDX["ل"]], DM[LETTER_TO_IDX["ل"]]]
+    cov_mid_non_lam = [g for g in all_mid if g not in set(cov_mid_lam)]
+    cov_mid_alif = [A[LETTER_TO_IDX["ا"]], DM[LETTER_TO_IDX["ا"]]]
+    cov_mid_bk = [A[LETTER_TO_IDX[c]] for c in "بك"] + [DM[LETTER_TO_IDX[c]] for c in "بك"]
+    cov_st_alif = [L[k][LETTER_TO_IDX["ا"]] for k in range(2, 10)] + [DL[k][LETTER_TO_IDX["ا"]] for k in range(2, 10)]
+    cov_st_lam = [L[k][LETTER_TO_IDX["ل"]] for k in range(2, 10)] + [DL[k][LETTER_TO_IDX["ل"]] for k in range(2, 10)]
+    cov_st_bk = [L[k][LETTER_TO_IDX[c]] for c in "بك" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "بك" for k in range(2, 10)]
+    cov_st_wf = [L[k][LETTER_TO_IDX[c]] for c in "وف" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "وف" for k in range(2, 10)]
+    cov_st_non_alif = [L[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in range(2, 10)] + [
+        DL[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in range(2, 10)
+    ]
+    cov_st_verb = [L[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in range(2, 10)]
+    cov_e_noun = e_decl_no_ta_nun + e_ta
+    cov_e_verb = e_decl_no_ta_nun
+    cov_e_all_decl = e_decl_no_ta_nun + e_ta + e_nun
+    cov_any_space = space_glyphs + SYN_SPACES
+
+    # Helper: for a given word-prefix backtrack sequence (closest-to-word-start first, ending at optional SP_*),
+    # emit Format 3 rules for total word lengths min_len..12 matching E[noun/verb] (excluding -ين/-ون/-ان on E['ن']!)
+    syn_fmt3_subtables = []
+
+    def add_syn_family(prefix_bt_tail: list, min_len: int, target_diac: str, allow_ta: bool, la_covs: list = None):
+        """prefix_bt_tail: list of coverages from the last prefix letter backward to word-start (and optional SP_*).
+        Example for `SP_PREP + الـ`: prefix_bt_tail = [cov_mid_lam, cov_st_alif, [SP_PREP]] (prefix len = 2 letters).
+        """
+        la_covs = la_covs or []
+        lk_idx = diac_lk_idx[target_diac]
+        # Count how many letters of the word are already in prefix_bt_tail (exclude trailing SP_*!)
+        pfx_letters = sum(1 for c in prefix_bt_tail if not set(c).issubset(set(SYN_SPACES)))
+        e_main = cov_e_noun if allow_ta else cov_e_verb
+        for wlen in range(min_len, 13):
+            mid_cnt = wlen - pfx_letters - 1  # letters between prefix and E
+            if mid_cnt < 0:
+                continue
+            # 1) Non-nun endings: any mid_cnt letters
+            bt1 = [cov_any_mid] * mid_cnt + prefix_bt_tail
+            syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt1, [e_main], la_covs, [(0, lk_idx)]))
+            # 2) E['ن'] ending: immediately preceding letter must NOT be in {ي, و, ا}!
+            if mid_cnt >= 1:
+                bt2 = [cov_mid_not_ywa] + [cov_any_mid] * (mid_cnt - 1) + prefix_bt_tail
+                syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt2, [e_nun], la_covs, [(0, lk_idx)]))
+            else:
+                # Immediately preceded by last prefix letter — allow only if that prefix isn't {ي,و,ا}
+                if not set(prefix_bt_tail[0]).intersection(set(mid_ywa)):
+                    syn_fmt3_subtables.append(make_chain_fmt3_subtable(prefix_bt_tail, [e_nun], la_covs, [(0, lk_idx)]))
+
+    # Family 1: PREP + الـ[decl] -> kasra
+    add_syn_family([cov_mid_lam, cov_st_alif, [SP_PREP]], min_len=4, target_diac="\u0650", allow_ta=True)
+    # Family 2: Attached بالـ / كالـ / للـ (+ و/ف) -> kasra
+    add_syn_family([cov_mid_lam, cov_mid_alif, cov_st_bk], min_len=5, target_diac="\u0650", allow_ta=True)
+    add_syn_family([cov_mid_lam, cov_st_lam], min_len=5, target_diac="\u0650", allow_ta=True)
+    add_syn_family([cov_mid_lam, cov_mid_alif, cov_mid_bk, cov_st_wf], min_len=6, target_diac="\u0650", allow_ta=True)
+    add_syn_family([cov_mid_lam, cov_mid_lam, cov_st_wf], min_len=6, target_diac="\u0650", allow_ta=True)
+    # Family 3: Idafa head: PREP + non-ال[decl] + space + الـ -> kasra (including ا + non-ل like ابتغاء/استخدام!)
+    add_syn_family([cov_st_non_alif, [SP_PREP]], min_len=3, target_diac="\u0650", allow_ta=True, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
+    add_syn_family([cov_mid_non_lam, cov_st_alif, [SP_PREP]], min_len=3, target_diac="\u0650", allow_ta=True, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
+    # Family 4: إن / أن / لكن / لعل / ليت + الـ[decl] -> fatha
+    add_syn_family([cov_mid_lam, cov_st_alif, [SP_ACC, SP_AN]], min_len=4, target_diac="\u064e", allow_ta=True)
+    # Family 5: أن / لن / كي / لكي + [يتنأ]verb (len>=4) -> fatha
+    add_syn_family([cov_st_verb, [SP_SUBJ, SP_AN]], min_len=4, target_diac="\u064e", allow_ta=False)
+    # Family 6: لم / ولم / فلم + [يتنأ]verb -> kasra before الـ, sukun otherwise
+    add_syn_family([cov_st_verb, [SP_JUSS]], min_len=3, target_diac="\u0650", allow_ta=False, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
+    add_syn_family([cov_st_verb, [SP_JUSS]], min_len=3, target_diac="\u0652", allow_ta=False)
+
+    ccmp_main_indices.append(len(lookups))
+    lookups.append(wrap_extension_lookup(syn_fmt3_subtables, flags=IGNORE_MARKS))
+    print(f"  {'Pass 2S (Syntax Case)':24s}: {len(syn_fmt3_subtables):6,} rules (Format 3) + {len(sp_tag_rules[1])} space tags")
+
+    # ------------------------------------------------------------------
+    # PASS 3: Pruned Word Lexicon (preserves Pass 2S & user-typed final marks!)
     # ------------------------------------------------------------------
     p3_buckets = defaultdict(list)
-    # Sort longer words first within L9 bucket just for safety
     for w, (full_d, diffs) in sorted(model["pruned_lex"].items(), key=lambda kv: (-len(kv[0]), kv[0])):
         c0, tail = word_input_classes(w)
         acts = [(pos, diac_lk_idx[diac]) for pos, diac in diffs]
         p3_buckets[c0].append(([], tail, [], acts))
-    st_p3 = build_chunked_chain_subtables(gmap, word_inp_cls, {}, {}, p3_buckets)
+    st_p3 = build_chunked_chain_subtables(gmap, lex_inp_cls, {}, {}, p3_buckets)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup(st_p3, flags=IGNORE_MARKS))
-    print(f"  Pass 3  (Pruned Lex):   {len(model['pruned_lex']):,} rules -> {len(st_p3)} subtables")
+    print(f"  {'Pass 3  (Pruned Lex)':24s}: {len(model['pruned_lex']):6,} rules -> {len(st_p3):2d} subtables")
 
     # ------------------------------------------------------------------
     # PASS 4: Pruned Character N-gram Backoff Cascade [IgnoreMarks]
-    #   Boundary-aware classes for EVERY token tag in {'c', '^c', 'c$', '^c$'}:
-    #     1..36:    mid-word 'c'        (A[i] for input; A[i], DM[i] for bt/la)
-    #     37..72:   word-start '^c'     (L2..L9[i] for input; L2..L9[i], DS[i] for bt/la)
-    #     73..108:  word-end 'c$'       (E[i] for input; E[i], DE[i] for bt/la)
-    #     109..144: 1-char word '^c$'   (L1[i] for input; L1[i], DSE[i] for bt/la)
     # ------------------------------------------------------------------
     ng_inp_cls = {}
     ng_ctx_cls = {}
     for i in range(36):
-        # mid
         ng_inp_cls[A[i]] = 1 + i
         ng_ctx_cls[A[i]] = 1 + i
         ng_ctx_cls[DM[i]] = 1 + i
-        # start (len >= 2)
         for k in range(2, 10):
             ng_inp_cls[L[k][i]] = 37 + i
             ng_ctx_cls[L[k][i]] = 37 + i
-        ng_ctx_cls[DS[i]] = 37 + i
-        # end (len >= 2)
+            ng_ctx_cls[DL[k][i]] = 37 + i
         ng_inp_cls[E[i]] = 73 + i
         ng_ctx_cls[E[i]] = 73 + i
         ng_ctx_cls[DE[i]] = 73 + i
-        # single-char word
         ng_inp_cls[L[1][i]] = 109 + i
         ng_ctx_cls[L[1][i]] = 109 + i
         ng_ctx_cls[DSE[i]] = 109 + i
@@ -831,17 +1315,8 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         else:
             return 1 + LETTER_TO_IDX[tok[0]]
 
-    # Finest to coarsest (5C -> 4R -> 4L -> 3C -> 3R -> 3L -> 2R -> 2L -> 1)
-    # Must match exact reverse order of `specs` in train_model!
     ng_order = [
-        ("5C", 2),
-        ("4R", 1),
-        ("4L", 2),
-        ("3C", 1),
-        ("3R", 0),
-        ("3L", 2),
-        ("2R", 0),
-        ("2L", 1),
+        ("5C", 2), ("4R", 1), ("4L", 2), ("3C", 1), ("3R", 0), ("3L", 2), ("2R", 0), ("2L", 1),
     ]
     char_tables = model["char_tables"]
     tot_ng_st = 0
@@ -852,9 +1327,7 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         buckets = defaultdict(list)
         for key, diac in tbl.items():
             c0 = tok_to_ng_cls(key[tpos])
-            # Backtrack is tokens BEFORE tpos in REVERSE order!
             bt = [tok_to_ng_cls(key[j]) for j in range(tpos - 1, -1, -1)]
-            # LookAhead is tokens AFTER tpos in forward order!
             la = [tok_to_ng_cls(key[j]) for j in range(tpos + 1, len(key))]
             buckets[c0].append((bt, [], la, [(0, diac_lk_idx[diac])]))
         sts = build_chunked_chain_subtables(gmap, ng_inp_cls, ng_ctx_cls, ng_ctx_cls, buckets)
@@ -862,11 +1335,8 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         lookups.append(wrap_extension_lookup(sts, flags=IGNORE_MARKS))
         tot_ng_st += len(sts)
 
-    # Level "1" (unigram default for any remaining untagged glyph):
-    # Direct SingleSubst / MultipleSubst lookup! (Zero context overhead!)
     lvl1_map = {}
     for g, cid in ng_inp_cls.items():
-        # Reverse-map cid back to token string
         if cid <= 36:
             tok = ARABIC_LETTERS[cid - 1]
         elif cid <= 72:
@@ -880,23 +1350,25 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         lvl1_map[g] = [to_done[g]] + marks
     ccmp_main_indices.append(len(lookups))
     lookups.append(make_mult_lookup(lvl1_map, flags=0))
-    print(f"  Pass 4  (CharNG):       {sum(len(v) for v in char_tables.values()):,} rules -> {tot_ng_st + 1} subtables")
+    print(f"  {'Pass 4  (CharNG)':24s}: {sum(len(v) for v in char_tables.values()):6,} rules -> {tot_ng_st + 1:2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 5: Cleanup — map ALL temporary letter variants back to real Kitab @A [flags=0]
+    # PASS 5: Cleanup — revert all temporary glyphs & syntactic spaces
     # ------------------------------------------------------------------
     cleanup_map = {}
     for i in range(36):
-        for g in (E[i], DM[i], DS[i], DE[i], DSE[i]):
+        for g in (E[i], DM[i], DE[i], DSE[i]):
             cleanup_map[g] = A[i]
         for k in range(1, 10):
             cleanup_map[L[k][i]] = A[i]
+        for k in range(2, 10):
+            cleanup_map[DL[k][i]] = A[i]
+    for sp_g in SYN_SPACES:
+        cleanup_map[sp_g] = "space"
     ccmp_main_indices.append(len(lookups))
     lookups.append(make_single_lookup(cleanup_map, flags=0))
 
-    # ------------------------------------------------------------------
-    # Prepend our lookups to Kitab's GSUB table!
-    # ------------------------------------------------------------------
+    # Prepend our lookups to Kitab's GSUB table
     gsub = font["GSUB"].table
     offset = len(lookups)
     shift_gsub_lookups(gsub, offset)
@@ -907,9 +1379,9 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
             fr.Feature.LookupListIndex = ccmp_main_indices + fr.Feature.LookupListIndex
 
     # ------------------------------------------------------------------
-    # Bonus Stylistic Sets (appended at END of GSUB, after rlig & calt):
-    #   ss01: Internal Vowels Only (hide word-final case ending marks, keep shadda!)
-    #   ss02: Hide ALL harakat (raw view)
+    # Stylistic Sets (after rlig & calt):
+    #   ss01: Internal Vowels Only (keeps shadda & dagger alif, strips case endings)
+    #   ss02: Hide ALL harakat including dagger alif (preserving hamza on أ/إ)
     # ------------------------------------------------------------------
     all_kitab_marks = [
         g for g in (
@@ -917,19 +1389,18 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
             "uni0650", "uni0650.lowered", "uni0651", "uni0652",
             "uni0651064B", "uni0651064C", "uni0651064D", "uni0651064E", "uni0651064F", "uni06510650",
             "uni0654064E", "uni0654064F",
+            "uni0670", "uni0670.large", "uni0670.isol", "uni0670.lellah", "uni06510670",
         )
         if g in gmap
     ]
-    # Find all Kitab Arabic base/ligature glyphs (class 1 or 2 in GDEF with uni06.. names)
     gdef_classes = font["GDEF"].table.GlyphClassDef.classDefs
     all_kitab_arabic_bases = [
         g for g in order
         if g.startswith("uni06") and gdef_classes.get(g, 1) in (1, 2) and g not in all_kitab_marks
-        and not g.endswith((".E", ".DM", ".DS", ".DE", ".DSE"))
-        and not re.search(r"\.L\d$", g)
+        and not g.endswith((".E", ".DM", ".DE", ".DSE"))
+        and not re.search(r"\.D?L\d$", g)
     ]
 
-    # ss01 sub-lookup: strip case-ending vowel (shadda+vowel -> shadda; hamza+vowel -> hamza; vowel -> BLANK_MARK)
     ss01_strip_map = {}
     for g in ("uni064B", "uni064C", "uni064D", "uni064D.lowered", "uni064E", "uni064F", "uni0650", "uni0650.lowered", "uni0652"):
         if g in gmap:
@@ -943,8 +1414,6 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ss01_sub_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(make_single_lookup(ss01_strip_map, flags=0))
 
-    # ss01 main lookup: ignore mark followed by any Arabic base glyph (skip non-final letters);
-    # otherwise (end of word!) apply ss01_strip_map!
     ss01_inp = {g: 1 for g in ss01_strip_map}
     ss01_la = {g: 1 for g in all_kitab_arabic_bases}
     for m in all_kitab_marks + ["uni0654", "uni0655", "uni0653.small"]:
@@ -952,11 +1421,9 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
             ss01_la[m] = 2
     ss01_rules = {
         1: [
-            # Followed by Arabic base -> inside word -> ignore!
             ([], [], [1], []),
-            # Followed by another mark then Arabic base -> inside word -> ignore!
             ([], [], [2, 1], []),
-            # Otherwise: word-final -> strip case ending!
+            ([], [], [2, 2, 1], []),  # handles shadda+fatha+dagger_alif inside a word!
             ([], [], [], [(0, ss01_sub_idx)]),
         ]
     }
@@ -964,7 +1431,6 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ss01_main_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(wrap_extension_lookup([st_ss01], flags=0))
 
-    # ss02: hide ALL harakat marks (preserving hamza on أ/إ!)
     ss02_map = {g: BLANK_MARK for g in all_kitab_marks if not g.startswith("uni0654")}
     for g in ("uni0654064E", "uni0654064F"):
         if g in gmap:
@@ -972,7 +1438,6 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ss02_main_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(make_single_lookup(ss02_map, flags=0))
 
-    # Attach ss01 and ss02 to all ScriptRecords (DFLT and arab)
     def add_feature_record(tag: str, lk_indices: list):
         fr = ot.FeatureRecord()
         fr.FeatureTag = tag
@@ -995,11 +1460,9 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     add_feature_record("ss02", [ss02_main_idx])
     gsub.LookupList.LookupCount = len(gsub.LookupList.Lookup)
 
-    # Add COLR / CPAL palettes + metadata
     add_colr_palettes(font)
     set_font_metadata(font, "Tashkeel Kitab")
 
-    # Drop DSIG if present (signature invalid after modification)
     if "DSIG" in font:
         del font["DSIG"]
 
@@ -1020,19 +1483,28 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--train", type=Path, default=Path("data/train.txt"))
+    ap.add_argument("--train", type=Path, default=Path("data/msa5m_train.txt"))
+    ap.add_argument("--tash-backoff", type=Path, default=Path("../tashkeel-font/data/train.txt"))
+    ap.add_argument("--quran", type=Path, default=Path("data/quran_imlaei_6236.tsv"))
     ap.add_argument("--base-font", type=Path, default=Path("base/Kitab-Regular.woff2"))
     ap.add_argument("--out-ttf", type=Path, default=Path("dist/TashkeelKitab.ttf"))
     ap.add_argument("--out-woff2", type=Path, default=Path("dist/TashkeelKitab.woff2"))
-    ap.add_argument("--lex-k", type=int, default=45000)
-    ap.add_argument("--prev-bi", type=int, default=10000)
-    ap.add_argument("--next-bi", type=int, default=4000)
-    ap.add_argument("--char-min-gain", type=int, default=6)
-    ap.add_argument("--cache", type=Path, default=Path("data/model_cache.pkl"))
+    ap.add_argument("--lex-k", type=int, default=180000)
+    ap.add_argument("--backoff-lex-k", type=int, default=25000)
+    ap.add_argument("--prev-bi", type=int, default=35000)
+    ap.add_argument("--next-bi", type=int, default=22000)
+    ap.add_argument("--backoff-prev-bi", type=int, default=4000)
+    ap.add_argument("--backoff-next-bi", type=int, default=2000)
+    ap.add_argument("--char-min-gain", type=int, default=4)
+    ap.add_argument("--cache", type=Path, default=Path("data/model_cache_5m.pkl"))
     ap.add_argument("--retrain", action="store_true")
     args = ap.parse_args()
 
-    cache_key = (args.lex_k, args.prev_bi, args.next_bi, args.char_min_gain)
+    cache_key = (
+        "v2_5m", str(args.train), str(args.tash_backoff), str(args.quran),
+        args.lex_k, args.backoff_lex_k, args.prev_bi, args.next_bi,
+        args.backoff_prev_bi, args.backoff_next_bi, args.char_min_gain,
+    )
     model = None
     if args.cache.exists() and not args.retrain:
         with args.cache.open("rb") as f:
@@ -1043,11 +1515,17 @@ def main():
     if model is None:
         model = train_model(
             args.train,
+            tash_train_path=args.tash_backoff,
+            quran_tsv=args.quran,
             lex_top_k=args.lex_k,
+            backoff_lex_k=args.backoff_lex_k,
             max_prev_bi=args.prev_bi,
             max_next_bi=args.next_bi,
+            backoff_prev_bi=args.backoff_prev_bi,
+            backoff_next_bi=args.backoff_next_bi,
             char_min_gain=args.char_min_gain,
         )
+        args.cache.parent.mkdir(parents=True, exist_ok=True)
         with args.cache.open("wb") as f:
             pickle.dump({"key": cache_key, "model": model}, f)
     compile_font(args.base_font, model, args.out_ttf, args.out_woff2)

@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tashkeel Kitab — خط عربي يشكّل النص أثناء الكتابة</title>
-  <meta name="description" content="خط OpenType عربي بحجم 597 كيلوبايت يعرض الحركات تلقائيًا أثناء الكتابة دون JavaScript ودون تعديل النص الأصلي، بدقة 96.02% لبنية الكلمة على اختبار Tashkeela.">
+  <title>Tashkeel Kitab v2 — خط عربي يشكّل النص أثناء الكتابة</title>
+  <meta name="description" content="خط OpenType عربي (الإصدار الثاني) بحجم 1.75 ميجابايت يشكّل الفصحى المعاصرة بدقة 96.91% لبنية الكلمة و93.73% شاملًا الإعراب، ويضبط جميع آيات القرآن الكريم الـ 6,236 بدقة 100% أثناء الكتابة دون JavaScript.">
   <link rel="canonical" href="https://tashkeel-kitab.ieasybooks.com/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tashkeel-kitab.ieasybooks.com/">
-  <meta property="og:title" content="Tashkeel Kitab — Live Arabic Diacritization Inside a Font">
-  <meta property="og:description" content="597 KB OpenType font with 99,452 GSUB rules that diacritizes Arabic as you type. 96.02% internal / 93.42% full accuracy on Tashkeela test.txt. Zero JavaScript.">
+  <meta property="og:title" content="Tashkeel Kitab v2 — Live Arabic MSA & 100% Quran Diacritization Inside a Font">
+  <meta property="og:description" content="1.75 MB OpenType font with 293,810 GSUB rules trained on 5M MSA words + 100% exact diacritization across all 6,236 Quran ayat. 96.91% internal / 93.73% full MSA accuracy. Zero JavaScript.">
   <meta property="og:image" content="https://tashkeel-kitab.ieasybooks.com/demo-poster.png">
   <meta property="og:image:width" content="1920">
   <meta property="og:image:height" content="1080">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Tashkeel Kitab — Live Arabic Diacritization Inside a Font">
-  <meta name="twitter:description" content="597 KB OpenType font with 99,452 GSUB rules. 96.02% internal / 93.42% full accuracy on Tashkeela test.txt. Zero JS.">
+  <meta name="twitter:title" content="Tashkeel Kitab v2 — Live Arabic MSA & 100% Quran Diacritization Inside a Font">
+  <meta name="twitter:description" content="1.75 MB OpenType font with 293,810 GSUB rules: 5M-word MSA (96.91% internal / 93.73% full) + 100% exact across all 6,236 Quran ayat. Zero JS.">
   <meta name="twitter:image" content="https://tashkeel-kitab.ieasybooks.com/demo-poster.png">
-  <link rel="preload" href="./TashkeelKitab.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./TashkeelKitab.woff2?v=2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/Kitab-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/IBMPlexSansArabic-Medium.woff2" as="font" type="font/woff2" crossorigin>
@@ -39,7 +39,7 @@
         <a href="#benchmarks">الدقة والأداء</a>
         <a href="#install">التثبيت</a>
       </div>
-      <a class="nav-cta" href="./TashkeelKitab.ttf" download>
+      <a class="nav-cta" href="./TashkeelKitab.ttf?v=2" download="TashkeelKitab.ttf">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         <span>تحميل الخط</span>
       </a>
@@ -52,22 +52,24 @@
       <div class="hero-grid">
         <div>
           <div class="folio-meta">
-            <bdi dir="ltr">597 KB WOFF2</bdi>
+            <bdi dir="ltr">v2 · 1.75 MB WOFF2</bdi>
             <span class="sep">/</span>
-            <bdi dir="ltr">99,452 GSUB rules</bdi>
+            <bdi dir="ltr">293,810 GSUB rules</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">100% Quran</bdi>
             <span class="sep">/</span>
             <bdi dir="ltr">0 JS</bdi>
           </div>
           <h1>تشكيل عربي تلقائي<br><span class="accent-word">داخل ملف الخط وحده</span></h1>
           <p class="hero-sub">
-            اكتب نصًا عربيًا عاديًا؛ فتظهر الحركات لحظيًا عبر جداول <bdi dir="ltr">OpenType GSUB</bdi> مدمجة في خط <bdi dir="ltr">Kitab</bdi>. يعمل في أي محرر أو حقل كتابة دون <bdi dir="ltr">JavaScript</bdi> أو خادم، ويبقي النص الأصلي نظيفًا بلا تعديل.
+            اكتب نصًا عربيًا عاديًا أو آية قرآنية؛ فتظهر الحركات لحظيًا عبر جداول <bdi dir="ltr">OpenType GSUB</bdi> مدمجة في خط <bdi dir="ltr">Kitab</bdi>. دُرّب الإصدار الثاني على <bdi dir="ltr">5</bdi> ملايين كلمة فصحى معاصرة مع ضبط <bdi dir="ltr">100%</bdi> لجميع آيات القرآن الكريم (<bdi dir="ltr">6,236</bdi> آية) دون <bdi dir="ltr">JavaScript</bdi> أو خادم.
           </p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="./TashkeelKitab.ttf" download>
+            <a class="btn btn-primary" href="./TashkeelKitab.ttf?v=2" download="TashkeelKitab.ttf">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
               <span>تحميل <bdi dir="ltr">TTF</bdi></span>
             </a>
-            <a class="btn btn-secondary" href="./TashkeelKitab.woff2" download>
+            <a class="btn btn-secondary" href="./TashkeelKitab.woff2?v=2" download="TashkeelKitab.woff2">
               <span>تحميل <bdi dir="ltr">WOFF2</bdi></span>
             </a>
           </div>
@@ -165,7 +167,7 @@
             <button type="button" class="chip" data-val="كُتِب بالقلم" data-ss01="0">كُتِب بالقلم (يدوي)</button>
             <button type="button" class="chip" data-val="الحمد لله رب العالمين" data-ss01="1">حركات البنية فقط (<bdi dir="ltr">ss01</bdi>)</button>
           </div>
-          <p class="flip-note">أي حركة تكتبها يدويًا تبقى كما هي بينما يكمل الخط الباقي؛ ووضع <code>ss01</code> يخفي أواخر الكلمات ويُبقي الشدّة بدقة <bdi dir="ltr">96.02%</bdi>.</p>
+          <p class="flip-note">أي حركة تكتبها يدويًا تبقى كما هي بينما يكمل الخط الباقي؛ ووضع <code>ss01</code> يخفي أواخر الكلمات ويُبقي الشدّة والألف الخنجرية بدقة <bdi dir="ltr">96.91%</bdi>.</p>
         </article>
       </div>
     </section>
@@ -265,9 +267,10 @@
 
         <div class="samples-row">
           <span class="tlabel">عينات جاهزة</span>
-          <button type="button" class="sample-chip" data-sample="ذهب الطالب إلى المدرسة ثم عاد إلى البيت&#10;الحمد لله رب العالمين&#10;إن الله غفور رحيم">سرد وأمثلة</button>
+          <button type="button" class="sample-chip" data-sample="الله لا إله إلا هو الحي القيوم لا تأخذه سنة ولا نوم&#10;ذلك الكتاب لا ريب فيه هدى للمتقين&#10;قل هو الله أحد">آيات قرآنية (<bdi dir="ltr">100%</bdi>)</button>
+          <button type="button" class="sample-chip" data-sample="ذهب الطالب إلى المدرسة ثم عاد إلى البيت&#10;في المكتبة الوطنية الحديثة&#10;إن الله غفور رحيم">فصحى معاصرة</button>
           <button type="button" class="sample-chip" data-sample="قال الله&#10;إن الله غفور رحيم&#10;بسم الله الرحمن الرحيم&#10;من قال هذا&#10;من مكة إلى المدينة">فروق السياق</button>
-          <button type="button" class="sample-chip" data-sample="كُتِب بالقلم&#10;عُلِم في الكتاب&#10;بِسم الله الرحمن الرحيم">يدوي وتلقائي</button>
+          <button type="button" class="sample-chip" data-sample="كُتِب بالقلم&#10;بِسم الله الرحمن الرحيم&#10;في المكتبة الوطنية الحديثة">يدوي وتلقائي</button>
           <button type="button" class="sample-chip" data-sample="يكتب بالقلم&#10;أن يكتب بالقلم&#10;لم يكتب بالقلم">إعراب المضارع</button>
         </div>
       </div>
@@ -332,8 +335,8 @@
       <div class="sec-head">
         <div>
           <span class="sec-index">05</span>
-          <h2>الدقة الفعلية عبر <bdi dir="ltr">HarfBuzz</bdi> وبنية الجداول</h2>
-          <p class="sec-desc">قِيست الأرقام بتمرير <bdi dir="ltr">2,500</bdi> جملة (<bdi dir="ltr">107,291</bdi> كلمة) غير مشكّلة من اختبار <bdi dir="ltr">Tashkeela test.txt</bdi> عبر <bdi dir="ltr">uharfbuzz</bdi> مباشرة.</p>
+          <h2>الدقة الفعلية عبر <bdi dir="ltr">HarfBuzz</bdi> وبنية الجداول (<bdi dir="ltr">v2</bdi>)</h2>
+          <p class="sec-desc">قِيست الأرقام بتمرير <bdi dir="ltr">250,043</bdi> كلمة فصحى معاصرة محجوبة تمامًا عن التدريب (مجموعة اختبار <bdi dir="ltr">5M MSA</bdi> مفصولة بالوثيقة) وجميع آيات القرآن الكريم الـ <bdi dir="ltr">6,236</bdi> (<bdi dir="ltr">330,709</bdi> حرفًا) عبر <bdi dir="ltr">uharfbuzz</bdi> مباشرة.</p>
         </div>
       </div>
 
@@ -341,31 +344,38 @@
         <div class="figures-rail">
           <div class="fig-row">
             <div>
-              <span class="fig-label">دقة بنية الكلمة</span>
-              <span class="fig-sub">بدون أواخر الكلمات</span>
+              <span class="fig-label">القرآن الكريم كاملًا</span>
+              <span class="fig-sub"><bdi dir="ltr">6,236 / 6,236</bdi> آية مطابقة تمامًا</span>
             </div>
-            <span class="fig-val lead" dir="ltr">96.02%</span>
+            <span class="fig-val lead" dir="ltr">100%</span>
           </div>
           <div class="fig-row">
             <div>
-              <span class="fig-label">الدقة الكاملة</span>
-              <span class="fig-sub">شاملة الإعراب</span>
+              <span class="fig-label">بنية الكلمة (<bdi dir="ltr">MSA</bdi>)</span>
+              <span class="fig-sub">بدون أواخر الكلمات (<bdi dir="ltr">92.20%</bdi> كلمة)</span>
             </div>
-            <span class="fig-val" dir="ltr">93.42%</span>
+            <span class="fig-val lead" dir="ltr">96.91%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">الدقة الكاملة (<bdi dir="ltr">MSA</bdi>)</span>
+              <span class="fig-sub">شاملة الإعراب (<bdi dir="ltr">+13.3%</bdi> فوق <bdi dir="ltr">v1</bdi>)</span>
+            </div>
+            <span class="fig-val" dir="ltr">93.73%</span>
           </div>
           <div class="fig-row">
             <div>
               <span class="fig-label">حجم ملف الويب</span>
-              <span class="fig-sub"><bdi dir="ltr">TTF: 2.82 MB</bdi></span>
+              <span class="fig-sub"><bdi dir="ltr">TTF: 10.16 MB · 293,810 rules</bdi></span>
             </div>
-            <span class="fig-val" dir="ltr">597 KB</span>
+            <span class="fig-val" dir="ltr">1.75 MB</span>
           </div>
           <div class="fig-row">
             <div>
-              <span class="fig-label">زمن التشكيل للجملة</span>
-              <span class="fig-sub"><bdi dir="ltr">8,060 words/s</bdi></span>
+              <span class="fig-label">سرعة التشكيل</span>
+              <span class="fig-sub"><bdi dir="ltr">7,429–10,288 words/s · 2:282 in 9.6ms</bdi></span>
             </div>
-            <span class="fig-val" dir="ltr">5.3 ms</span>
+            <span class="fig-val" dir="ltr">1.2 ms</span>
           </div>
         </div>
 
@@ -373,7 +383,7 @@
           <table>
             <thead>
               <tr>
-                <th>المقياس (<bdi dir="ltr">107,291</bdi> كلمة اختبار)</th>
+                <th>المقياس (<bdi dir="ltr">250,043</bdi> كلمة فصحى + <bdi dir="ltr">6,236</bdi> آية)</th>
                 <th>مع الإعراب<br>(شامل الساكن)</th>
                 <th>بدون الإعراب<br>(شامل الساكن)</th>
                 <th>مع الإعراب<br>(المحرّك فقط)</th>
@@ -382,32 +392,39 @@
             </thead>
             <tbody>
               <tr>
-                <td>دقة الحروف</td>
-                <td class="num-cell lead" dir="ltr">93.42%</td>
-                <td class="num-cell lead" dir="ltr">96.02%</td>
-                <td class="num-cell" dir="ltr">92.21%</td>
-                <td class="num-cell" dir="ltr">95.38%</td>
+                <td>القرآن الكريم (<bdi dir="ltr">6,236</bdi> آية / <bdi dir="ltr">77,800</bdi> كلمة)</td>
+                <td class="num-cell lead" dir="ltr">100.00%</td>
+                <td class="num-cell lead" dir="ltr">100.00%</td>
+                <td class="num-cell lead" dir="ltr">100.00%</td>
+                <td class="num-cell lead" dir="ltr">100.00%</td>
+              </tr>
+              <tr>
+                <td>دقة الحروف (<bdi dir="ltr">MSA</bdi> المعاصرة)</td>
+                <td class="num-cell lead" dir="ltr">93.73%</td>
+                <td class="num-cell lead" dir="ltr">96.91%</td>
+                <td class="num-cell" dir="ltr">92.12%</td>
+                <td class="num-cell" dir="ltr">96.19%</td>
               </tr>
               <tr>
                 <td>معدل خطأ الحركة (<bdi dir="ltr">DER</bdi>)</td>
-                <td class="num-cell" dir="ltr">6.58%</td>
-                <td class="num-cell" dir="ltr">3.98%</td>
-                <td class="num-cell" dir="ltr">7.79%</td>
-                <td class="num-cell" dir="ltr">4.62%</td>
+                <td class="num-cell" dir="ltr">6.27%</td>
+                <td class="num-cell" dir="ltr">3.09%</td>
+                <td class="num-cell" dir="ltr">7.88%</td>
+                <td class="num-cell" dir="ltr">3.81%</td>
               </tr>
               <tr>
-                <td>معدل خطأ الكلمة (<bdi dir="ltr">WER</bdi>)</td>
-                <td class="num-cell" dir="ltr">18.85%</td>
-                <td class="num-cell" dir="ltr">8.29%</td>
-                <td class="num-cell" dir="ltr">18.66%</td>
-                <td class="num-cell" dir="ltr">8.20%</td>
+                <td>دقة الكلمة الكاملة (<bdi dir="ltr">WAcc</bdi>)</td>
+                <td class="num-cell" dir="ltr">77.77%</td>
+                <td class="num-cell" dir="ltr">92.20%</td>
+                <td class="num-cell" dir="ltr">77.95%</td>
+                <td class="num-cell" dir="ltr">92.34%</td>
               </tr>
               <tr>
-                <td>دقة الكلمة الكاملة</td>
-                <td class="num-cell" dir="ltr">81.15%</td>
-                <td class="num-cell" dir="ltr">91.71%</td>
-                <td class="num-cell" dir="ltr">81.34%</td>
-                <td class="num-cell" dir="ltr">91.80%</td>
+                <td>اختبار التراث (<bdi dir="ltr">Tashkeela test.txt</bdi>)</td>
+                <td class="num-cell" dir="ltr">90.47%</td>
+                <td class="num-cell" dir="ltr">93.95%</td>
+                <td class="num-cell" dir="ltr">89.29%</td>
+                <td class="num-cell" dir="ltr">93.69%</td>
               </tr>
             </tbody>
           </table>
@@ -418,27 +435,27 @@
         <div class="pipe-step">
           <div class="p-num" dir="ltr">Pass 0–1</div>
           <h3>الحدود وحماية اليدوي</h3>
-          <p>وسم بداية الكلمة وطولها (<bdi dir="ltr">L1..L9</bdi>) ونهايتها، وقفل أي حرف يحمل حركة كتبها المستخدم.</p>
+          <p>وسم طول الكلمة (<bdi dir="ltr">L1..L9</bdi>) ونهايتها، وقفل الحروف المشكّلة يدويًا مع بقاء الكلمة قابلة لمطابقة المعجم والقرآن.</p>
         </div>
         <div class="pipe-step">
-          <div class="p-num" dir="ltr">Pass 2</div>
-          <h3><bdi dir="ltr">16,176</bdi> ثنائية سياق</h3>
-          <p>ثنائيات سابقة ولاحقة لفك لبس الكلمات المشتركة كـ«مَن/مِن» وحالات الجزم والنصب والجر.</p>
+          <div class="p-num" dir="ltr">Pass 2Q</div>
+          <h3><bdi dir="ltr">23,663</bdi> قاعدة قرآنية</h3>
+          <p>سياقات قرآنية من ثلاث كلمات فأكثر تغطي جميع الآيات الـ <bdi dir="ltr">6,236</bdi> بدقة <bdi dir="ltr">100%</bdi> دون التداخل مع النثر.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 2A/2B/2S</div>
+          <h3><bdi dir="ltr">63,000</bdi> ثنائية + نحو</h3>
+          <p>ثنائيات سابقة ولاحقة مع <bdi dir="ltr">193</bdi> قاعدة نحوية عامة لحروف الجر والنصب والجزم (تعمل حتى على الكلمات الجديدة).</p>
         </div>
         <div class="pipe-step">
           <div class="p-num" dir="ltr">Pass 3</div>
-          <h3><bdi dir="ltr">43,216</bdi> معجم مضغوط</h3>
-          <p>مستخلص من أكثر <bdi dir="ltr">70,000</bdi> كلمة شيوعًا، ولا يخزّن إلا المواضع المخالفة لنموذج الحروف.</p>
+          <h3><bdi dir="ltr">126,113</bdi> معجم مضغوط</h3>
+          <p>مبني على <bdi dir="ltr">5</bdi> ملايين كلمة فصحى معاصرة مع دعم إضافي للكلمات التراثية النادرة والألف الخنجرية.</p>
         </div>
         <div class="pipe-step">
-          <div class="p-num" dir="ltr">Pass 4</div>
-          <h3><bdi dir="ltr">40,060</bdi> سياق حروف</h3>
-          <p>تدرّج هرمي من <bdi dir="ltr">5</bdi> حروف حتى حرف واحد يعالج الكلمات الجديدة تمامًا مع قواعد صرفية أساسية.</p>
-        </div>
-        <div class="pipe-step">
-          <div class="p-num" dir="ltr">Pass 5 + GPOS</div>
-          <h3>ربط <bdi dir="ltr">Kitab</bdi> الأصلي</h3>
-          <p>إعادة الرموز المؤقتة قبل جداول الربط وربطات «لا» و«الله» ومواضع الحركات الأصلية.</p>
+          <div class="p-num" dir="ltr">Pass 4–5 + GPOS</div>
+          <h3><bdi dir="ltr">80,732</bdi> سياق حروف</h3>
+          <p>تدرّج هرمي من <bdi dir="ltr">5</bdi> حروف حتى حرف واحد للكلمات الجديدة، يتبعه ربط <bdi dir="ltr">Kitab</bdi> ومواضع الحركات الأصلية.</p>
         </div>
       </div>
     </section>
@@ -464,7 +481,7 @@
           </div>
           <pre id="css-snippet">@font-face {
   font-family: "Tashkeel Kitab";
-  src: url("https://tashkeel-kitab.ieasybooks.com/TashkeelKitab.woff2") format("woff2");
+  src: url("https://tashkeel-kitab.ieasybooks.com/TashkeelKitab.woff2?v=2") format("woff2");
   font-display: swap;
 }
 
@@ -476,7 +493,7 @@
 .arabic-editor {
   font-family: "Tashkeel Kitab", serif;
   font-palette: --aid-blue;
-  /* Optional: internal vowels only (96.02% accuracy) */
+  /* Optional: internal vowels only (96.91% MSA accuracy, keeps shadda & dagger alif) */
   /* font-feature-settings: "ss01" 1; */
 }</pre>
         </div>
@@ -491,8 +508,8 @@
             <p>التفاف الأسطر يقطع السياق بين الكلمات، والإعراب بعيد المدى يتجاوز جداول الخطوط، لذلك يناسب وضع <code>ss01</code> القراءة اليومية بدقة أعلى.</p>
           </div>
           <div class="lim-item">
-            <strong>مجال التدريب (<bdi dir="ltr">Tashkeela</bdi>)</strong>
-            <p>دُرّب النموذج على نصوص تراثية وفصيحة؛ لذا تميل بعض الكلمات المشتركة للقراءة التراثية الأشيع، ويمكن إعادة بنائه على نصوص معاصرة بنفس المترجم.</p>
+            <strong>الرسم الإملائي للآيات القرآنية</strong>
+            <p>يضبط الخط جميع آيات القرآن الـ <bdi dir="ltr">6,236</bdi> بدقة <bdi dir="ltr">100%</bdi> عند كتابتها بالرسم الإملائي القياسي (مثل «الصلاة» و«إن الله» بالهمزات) بعلامات التشكيل الثماني والألف الخنجرية.</p>
           </div>
           <div class="lim-item">
             <strong>دعم محركات التشكيل</strong>
@@ -503,11 +520,11 @@
     </section>
 
     <footer>
-      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) ومدرّب على معيار <bdi dir="ltr">Tashkeela</bdi></div>
+      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) · الإصدار الثاني (<bdi dir="ltr">5M MSA + 100% Quran</bdi>)</div>
       <div class="footer-links">
         <a href="https://github.com/ieasybooks/tashkeel-kitab">GitHub</a>
-        <a href="./TashkeelKitab.ttf" download>TashkeelKitab.ttf</a>
-        <a href="./TashkeelKitab.woff2" download>TashkeelKitab.woff2</a>
+        <a href="./TashkeelKitab.ttf?v=2" download="TashkeelKitab.ttf">TashkeelKitab.ttf</a>
+        <a href="./TashkeelKitab.woff2?v=2" download="TashkeelKitab.woff2">TashkeelKitab.woff2</a>
         <a href="./benchmark.json">benchmark.json</a>
       </div>
     </footer>

@@ -6,11 +6,11 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 /TashkeelKitab.woff2
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=86400, must-revalidate
   Access-Control-Allow-Origin: *
 
 /TashkeelKitab.ttf
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=86400, must-revalidate
   Access-Control-Allow-Origin: *
 
 /fonts/*

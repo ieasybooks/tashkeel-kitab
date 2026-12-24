@@ -1,5 +1,5 @@
 // UI controls only — zero diacritization logic in JavaScript.
-const DIAC_RE = /[\u064B-\u0652]/g;
+const DIAC_RE = /[\u064B-\u0652\u0670]/g;
 const countMarks = (s) => (s.match(DIAC_RE) || []).length;
 
 // Hero specimen
