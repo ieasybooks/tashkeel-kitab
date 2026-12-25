@@ -1,43 +1,62 @@
 #!/usr/bin/env python3
 """Train and compile TashkeelKitab v2: unified pure-OpenType MSA + 100% Exact Quran font.
 
-Pipeline compiled into GSUB (prepended to ccmp, before Kitab's hamza/joining/rlig):
-  Pass 0:    Tag word starts with exact length (@L1..@L9) & word ends (@E) [IgnoreMarks]
-  Pass 1:    Protect any letter already followed by a user-typed diacritic (@D_*) [flags=0]
+Pipeline compiled into GSUB (prepended to ccmp, before base font's hamza/joining/rlig):
+  Pass 0:    Hide tatweel (U+0640) & waqf spacing as temporary marks; tag word starts (@L1..@L{max}) & ends (@E) [IgnoreMarks]
+  Pass 1:    Protect vocalized letters (@D_*), pre-lock Alif Wasla (U+0671) & carrier-alif tanwin (Xاً/لاَ),
+             and tag standalone shadda so missing vowels are still placed [flags=0]
   Pass 2Q-1: Quran Long & Exception overrides (4+ words & shared-phrase disambiguators) [IgnoreMarks]
   Pass 2Q-2: Quran 3-word exact differential overrides (100% of 6,236 ayat) [IgnoreMarks]
   Pass 2Q-3: Quran 2-word ayat exact overrides [IgnoreMarks]
   Pass 2A:   MSA + OOV contextual prev-word bigrams (prev_word + space + word) [IgnoreMarks]
   Pass 2B:   MSA + OOV contextual next-word bigrams (word + space + next_word) [IgnoreMarks]
   Pass 2Q-4: Quran 1-word ayat overrides (28 standalone ayat, after bigrams) [IgnoreMarks]
-  Pass 2S:   General Arabic syntactic case rules (prepositions + الـ, بالـ/للـ/كالـ, idafa, إن/أن/لن/كي/لم) [IgnoreMarks]
+  Pass 2S:   General Arabic syntactic case rules (mabni/pronoun guards, pre-الـ sandhi, diptotes,
+             geminate/nisba final-shadda preservation, sound fem plural, prepositions, idafa, إن/أن/لن/كي/لم) [IgnoreMarks]
   Pass 3:    Pruned word lexicon (MSA primary + Tashkeela OOV backoff; preserves Pass 2S/user final marks) [IgnoreMarks]
   Pass 4:    Pruned character n-gram backoff cascade (5C -> 4R -> 4L -> 3C -> 3R -> 3L -> 2R -> 2L -> 1) [IgnoreMarks]
-  Pass 5:    Cleanup: revert all temporary @D_*/@L*/@E/space.* glyphs back to Kitab nominal glyphs [flags=0]
-  ... followed by Kitab's untouched ccmp -> init/medi/fina -> rlig -> calt -> GPOS mark/mkmk/curs/kern!
+  Pass 5:    Reconcile standalone shadda & duplicate marks; revert all temporary glyphs/spaces/tatweel/waqf [flags=0]
+  ... followed by base font's untouched ccmp -> init/medi/fina -> rlig -> calt -> GPOS mark/mkmk/curs/kern!
 
 Additional OpenType user controls (appended after rlig/calt):
-  - ss01: Internal vowels only (hides word-final case endings while keeping shadda & dagger alif)
+  - ss01: Internal vowels only (hides word-final case endings before spaces, punctuation & digits; keeps shadda & dagger alif)
   - ss02: Raw mode (hides all harakat including dagger alif, preserving hamzas)
-  - COLR/CPAL: Palette 0 = Writing-Aid Blue, 1 = Black Ink, 2 = White Ink, 3 = Amber, 4 = Emerald
+  - COLR/CPAL: Two-tone hamza(foreground ink)/vowel(tint) + 5 palettes (Blue, Black, White, Amber, Emerald)
 """
+from __future__ import annotations
+
 import argparse
+import array
+import copy
+import gc
 import pickle
 import re
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from fontTools.colorLib.builder import buildCOLR, buildCPAL
 from fontTools.otlLib.builder import buildCoverage, buildLookup
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, woff2
 from fontTools.ttLib.tables import otTables as ot
-from fontTools.ttLib.tables._g_l_y_f import Glyph
+from fontTools.ttLib.tables import ttProgram
+from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates
 
 ARABIC_LETTERS = "ابتثجحخدذرزسشصضطظعغفقكلمنهوىيءآأؤإئة"
 assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
 ARABIC_SET = set(ARABIC_LETTERS)
 LETTER_TO_IDX = {ch: i for i, ch in enumerate(ARABIC_LETTERS)}
+
+# Aliased Unicode letters sharing canonical GSUB classes during Passes 0-4 (zero extra rules!)
+# and restored to their own nominal glyphs in Pass 5.
+LETTER_ALIASES: dict[str, str] = {
+    "\u0671": "\u0627",  # ٱ Alif Wasla -> ا
+    "\u06CC": "\u064A",  # ی Farsi Yeh  -> ي
+    "\u06A9": "\u0643",  # ک Keheh      -> ك
+}
+# Aliases pre-locked in Pass 1 so they participate in word matching without receiving a colliding vowel
+PRELOCK_ALIASES: set[str] = {"\u0671"}
 
 DIACRITICS = {"\u064b", "\u064c", "\u064d", "\u064e", "\u064f", "\u0650", "\u0651", "\u0652", "\u0670"}
 SHADDA = "\u0651"
@@ -90,9 +109,26 @@ USER_MARK_GLYPHS = [
     "uni064B", "uni064C", "uni064D", "uni064E", "uni064F",
     "uni0650", "uni0651", "uni0652", "uni0670",
 ]
+# Marks that lock a letter as already vocalized (excludes standalone shadda uni0651)
+USER_VOWEL_MARK_GLYPHS = [
+    "uni064B", "uni064C", "uni064D", "uni064E", "uni064F",
+    "uni0650", "uni0652", "uni0670",
+]
+SHADDA_COMPAT_VOWEL_GLYPHS = [
+    "uni064B", "uni064C", "uni064D", "uni064E", "uni064F",
+    "uni0650", "uni0670",
+]
+WAQF_COMBINING_GLYPHS = (
+    "uni06D6", "uni06D7", "uni06D8", "uni06D9", "uni06DA", "uni06DB", "uni06DC",
+)
+WAQF_SYMBOL_REMAP = {
+    "uni06DE": "tashkeel.waqf_de",  # ۞ Rub el Hizb
+    "uni06E9": "tashkeel.waqf_e9",  # ۩ Place of Sajdah
+}
 IGNORE_MARKS = 0x0008
+FOREGROUND_COLOR_INDEX = 0xFFFF  # OpenType COLR v0 special index for foreground text ink
 
-# General syntactic case particle sets (verified >88–98% precision on MSA train)
+# General syntactic case particle sets (verified high precision across MSA & Classical Arabic)
 BASE_PREPS = (
     "في", "من", "إلى", "على", "عن", "مع", "بين", "قبل", "بعد", "خلال",
     "عبر", "دون", "منذ", "نحو", "ضمن", "ضد", "تحت", "فوق", "أمام", "خلف",
@@ -109,7 +145,105 @@ SYN_ACC_SET = set(SYN_ACC) | set(SYN_AN)
 SYN_SUBJ_SET = set(SYN_SUBJ) | set(SYN_AN)
 SYN_JUSS_SET = set(SYN_JUSS)
 DECL_BAD_END = set("اىيآو")
-VERB_BAD_END = set("اىيآوة")
+IDAFA_BAD_END = set("اىيآوهك")
+VERB_BAD_END = set("اىيآوةهك")
+
+# Tier 0: Indeclinable (mabni) & false-positive words protected from Pass 2S case overwrites
+SYN_SKIP_WORDS = frozenset({
+    "الآن", "هذا", "هذه", "ذلك", "تلك", "هؤلاء", "أولئك",
+    "الذي", "التي", "الذين", "اللاتي", "اللواتي", "اللائي",
+    "اللذان", "اللتان", "اللذين", "اللتين",
+    "حيث", "أمس", "هنا", "هناك", "هنالك", "ثمة", "كيف", "أين", "أينما",
+    "متى", "أيان", "أنى", "كم", "لدى", "لدن", "إذا", "لما",
+    "نحن", "أنت", "أنتما", "أنتن", "كان", "ليس",
+    "أبو", "أبي", "أبا", "أخو", "أخي", "أخا", "ذو", "ذي", "ذا", "فو", "في", "فا",
+    "بالغ", "بالغة", "بالغت", "بالغوا", "بالغين", "بالغون", "بالكم", "بالم",
+    "كالح", "كالحة", "كالئ", "كالوا", "للك", "للهم", "للذين", "للاتي", "للواتي",
+    "بالذي", "بالتي", "بالذين", "باللاتي", "باللواتي", "كالذي", "كالتي", "كالذين",
+    "وبالذي", "وبالتي", "وبالذين", "وللذين", "فللذين",
+    "تصل", "يصل", "نصلي", "تصلي", "يصلي",
+    "يشتد", "تشتد", "يستعد", "تستعد", "يمتد", "تمتد", "يختص", "تختص",
+    "يهتم", "تهتم", "يستمر", "تستمر", "يستقل", "تستقل", "يعتد", "تعتد",
+    "يضطر", "تضطر", "يصح", "تصح", "يحل", "تحل", "يدل", "تدل",
+    "يتم", "تتم", "يعم", "تعم", "يخص", "تخص", "يحب", "تحب", "يظن", "تظن",
+    "يشك", "تشك", "يمر", "تمر", "يفر", "تفر", "يقر", "تقر", "يجر", "تجر",
+    "يضر", "تضر", "يسر", "تسر", "يرد", "ترد", "يمد", "تمد", "يشد", "تشد",
+    "يسد", "تسد", "يحد", "تحد", "يصد", "تصد", "ينفك", "تنفك", "يرتد", "ترتد",
+    "ينحل", "تنحل", "ينضم", "تنضم", "يمتن", "تمتن", "يعتز", "تعتز",
+    "يشتق", "تشتق", "يستحق", "تستحق", "يستحب", "تستحب", "يستدل", "تستدل",
+    "يستمد", "تستمد", "يحتج", "تحتج", "يحتل", "تحتل", "ينصب", "تنصب",
+    "فهم",
+})
+
+# Broken plurals / singulars ending in -ات that take fatha (not sound fem plural kasra) after إن/أن
+SYN_BROKEN_AT_AL = frozenset({
+    "الأوقات", "الأصوات", "الأموات", "الأقوات", "الأبيات", "الأشتات",
+    "النبات", "الثبات", "الممات", "الفرات", "الشتات", "الفوات",
+    "الميقات", "السكات", "الرفات", "السبات",
+})
+
+# Pre-الـ consonant-cluster resolution (التقاء الساكنين) before space + الـ (len >= 3)
+SYN_ILTIQA_BEFORE_AL = {
+    "من": "\u064e", "ومن": "\u064e", "فمن": "\u064e",
+    "عن": "\u0650", "وعن": "\u0650", "فعن": "\u0650",
+    "أو": "\u0650", "بل": "\u0650", "هل": "\u0650", "إذ": "\u0650",
+    "لم": "\u0650", "ولم": "\u0650", "فلم": "\u0650",
+    "مذ": "\u0650", "قد": "\u0650", "وقد": "\u0650", "فقد": "\u0650",
+    "قالت": "\u0650", "وقالت": "\u0650", "فقالت": "\u0650",
+    "كانت": "\u0650", "وكانت": "\u0650", "فكانت": "\u0650",
+    "ليست": "\u0650", "وليست": "\u0650",
+    "صارت": "\u0650", "وصارت": "\u0650",
+    "أصبحت": "\u0650", "وأصبحت": "\u0650",
+    "جاءت": "\u0650", "وجاءت": "\u0650", "فجاءت": "\u0650",
+    "هم": "\u064f", "وهم": "\u064f", "أنتم": "\u064f", "وأنتم": "\u064f",
+    "كنتم": "\u064f", "وكنتم": "\u064f",
+    "عليهم": "\u064f", "وعليهم": "\u064f", "فعليهم": "\u064f",
+    "فيهم": "\u064f", "وفيهم": "\u064f", "إليهم": "\u064f", "وإليهم": "\u064f",
+    "منهم": "\u064f", "ومنهم": "\u064f", "عنهم": "\u064f", "وعنهم": "\u064f",
+    "بهم": "\u064f", "وبهم": "\u064f", "لهم": "\u064f", "ولهم": "\u064f", "فلهم": "\u064f",
+    "معهم": "\u064f", "عندهم": "\u064f", "بينهم": "\u064f",
+    "عليكم": "\u064f", "وعليكم": "\u064f", "فعليكم": "\u064f",
+    "فيكم": "\u064f", "وفيكم": "\u064f", "إليكم": "\u064f", "وإليكم": "\u064f",
+    "منكم": "\u064f", "ومنكم": "\u064f", "عنكم": "\u064f", "وعنكم": "\u064f",
+    "بكم": "\u064f", "وبكم": "\u064f", "لكم": "\u064f", "ولكم": "\u064f", "فلكم": "\u064f",
+}
+
+# Diptote proper names (الممنوع من الصرف): take fatha (not kasra) after prepositions
+SYN_DIPTOTE_NAMES = frozenset({
+    "عمر", "إبراهيم", "إسماعيل", "أحمد", "عائشة", "عثمان", "سليمان", "يوسف", "داود",
+    "يعقوب", "إسحاق", "مريم", "فاطمة", "خديجة", "زينب", "معاوية", "طلحة", "حمزة", "يزيد",
+    "مروان", "سفيان", "نعمان", "فرعون", "جبريل", "إبليس", "ميكائيل", "هارون", "قارون",
+    "لقمان", "يونس", "أيوب", "إدريس", "إلياس", "عمران", "صفوان", "آدم", "إسرائيل",
+    "قتادة", "أسامة", "عكرمة", "ربيعة", "عبيدة", "حذيفة", "حفصة", "آمنة", "رمضان", "شعبان",
+    "مكة", "بغداد", "دمشق", "مصر", "جهنم", "يثرب", "خيبر", "فلسطين", "خراسان",
+})
+
+# High-frequency final-shadda geminate & nisba stems (emit ّ+case instead of stripping final shadda!)
+_FINAL_SHADDA_STEMS = frozenset({
+    "حق", "شر", "بر", "حر", "حج", "جد", "رد", "حد", "صد", "مد", "عد", "شد", "سد", "بد",
+    "ود", "نص", "خص", "قص", "حس", "مس", "شك", "فك", "سر", "مر", "ضر", "ظن", "سن", "فن",
+    "جن", "كل", "جل", "ظل", "ذل", "غل", "رب", "حب", "لب", "سب", "طب", "هم", "غم", "ذم",
+    "ضم", "سم", "عم", "أم", "خط", "حط", "شط", "قط", "كف", "صف", "دف", "خف", "رف", "ضد",
+    "غش", "بث", "حث", "عز", "لج", "شح", "رق", "دق", "شق",
+    "مقر", "محل", "ممر", "مفر", "مضر", "مهم", "متم", "ملف", "محك", "مضطر", "مختص", "مهتم",
+    "ممتد", "مشتد", "مستقر", "مستمر", "مستقل", "معتد", "محتل", "منحل", "منضم", "مستحق", "مستعد",
+    "أصح", "أقل", "أهم", "أتم", "أشد", "أحق", "أحب", "أدل", "أعم", "أخص", "أعز", "أبر", "أشر",
+    "عام", "خاص", "تام", "دال", "ضال", "حاج", "جاد", "حاد", "ماد", "شاب", "ضار", "بار", "حار", "جار",
+    "دواب", "خواص", "حواس", "مواد", "شواذ", "مهام", "مضار", "عدو", "علو", "غلو", "سمو", "نمو", "دنو",
+    "نبي", "عربي", "شرعي", "نبوي", "لغوي", "نحوي", "إسلامي", "إنساني", "رباني", "روحاني",
+    "قوي", "غني", "علي", "ولي", "صبي", "ذكي", "زكي", "تقي", "نقي", "بري", "سوي", "حي", "كرسي",
+    "أصلي", "فرعي", "كلي", "جزئي", "حقيقي", "مجازي", "ذاتي", "جوهري", "ضروري", "نظري", "عملي",
+    "علمي", "أدبي", "شعري", "تاريخي", "ديني", "دنيوي", "أبدي", "أزلي", "طبيعي", "صناعي", "زراعي",
+    "تجاري", "سياسي", "اجتماعي", "اقتصادي", "قانوني", "رسمي", "شخصي", "يومي", "شهري", "سنوي",
+    "دولي", "وطني", "عالمي", "محلي", "مركزي", "أساسي", "رئيسي", "أولي", "ثانوي", "ابتدائي",
+    "عسكري", "بحري", "جوي", "أرضي", "سماوي", "مادي", "بشري", "إلهي", "قدسي", "نفسي", "بدني",
+    "شافعي", "حنفي", "مالكي", "حنبلي", "بخاري", "زهري", "تابعي", "فقهي", "أصولي", "عقلي", "نقلي",
+})
+_ATT_PREP_PFXS = ("بال", "كال", "لل", "وبال", "وكال", "ولل", "فبال", "فكال", "فلل")
+SYN_FINAL_SHADDA_AL = frozenset("ال" + st for st in _FINAL_SHADDA_STEMS if 4 <= len(st) + 2 <= 12)
+SYN_FINAL_SHADDA_ATT = frozenset(
+    pfx + st for st in _FINAL_SHADDA_STEMS for pfx in _ATT_PREP_PFXS if len(pfx) + 2 <= len(pfx) + len(st) <= 12
+)
 
 
 def normalize_diac(d: str) -> str:
@@ -179,7 +313,7 @@ def is_decl_al(u: str) -> bool:
 
 
 def is_attached_prep_al(u: str) -> bool:
-    for pfx in ("بال", "كال", "لل", "وبال", "وكال", "ولل", "فبال", "فلل"):
+    for pfx in _ATT_PREP_PFXS:
         if u.startswith(pfx) and len(pfx) + 2 <= len(u) <= 12:
             return u[-1] not in DECL_BAD_END and not u.endswith(("ين", "ون", "ان"))
     return False
@@ -189,8 +323,8 @@ def is_decl_idafa_head(u: str) -> bool:
     return (
         not u.startswith("ال")
         and 3 <= len(u) <= 12
-        and u[-1] not in DECL_BAD_END
-        and not u.endswith(("ين", "ون", "ان"))
+        and u[-1] not in IDAFA_BAD_END
+        and not u.endswith(("ين", "ون", "ان", "هن", "كن", "هم", "كم", "تم"))
     )
 
 
@@ -200,24 +334,46 @@ def is_impf_verb(u: str, min_len: int = 3) -> bool:
         and u[0] in "يتنأ"
         and not u.startswith("ال")
         and u[-1] not in VERB_BAD_END
-        and not u.endswith(("ين", "ون", "ان"))
+        and not u.endswith(("ين", "ون", "ان", "هم", "كم", "تم"))
     )
+
+
+def _next_is_al(next_u: str | None) -> bool:
+    return bool(next_u and len(next_u) >= 3 and next_u.startswith("ال"))
 
 
 def predict_syntax_last(prev_u: str | None, u: str, next_u: str | None) -> str | None:
     """Exact mirror of Pass 2S general syntactic case rules (returns final-letter override or None)."""
+    if not u or len(u) > 12:
+        return None
+    if u in SYN_SKIP_WORDS:
+        return None
+    if _next_is_al(next_u) and u in SYN_ILTIQA_BEFORE_AL:
+        return SYN_ILTIQA_BEFORE_AL[u]
+    if prev_u in SYN_PREPS_SET and u in SYN_DIPTOTE_NAMES:
+        return "\u064e"
+    if u in SYN_FINAL_SHADDA_AL:
+        if prev_u in SYN_PREPS_SET:
+            return "\u0651\u0650"
+        if prev_u in SYN_ACC_SET:
+            return "\u0651\u064e"
+        return None
+    if u in SYN_FINAL_SHADDA_ATT:
+        return "\u0651\u0650"
     if prev_u in SYN_PREPS_SET and is_decl_al(u):
         return "\u0650"
     if is_attached_prep_al(u):
         return "\u0650"
-    if prev_u in SYN_PREPS_SET and is_decl_idafa_head(u) and next_u and next_u.startswith("ال"):
+    if prev_u in SYN_PREPS_SET and is_decl_idafa_head(u) and _next_is_al(next_u):
+        return "\u0650"
+    if prev_u in SYN_ACC_SET and u.startswith("ال") and 6 <= len(u) <= 12 and u.endswith("ات") and u not in SYN_BROKEN_AT_AL:
         return "\u0650"
     if prev_u in SYN_ACC_SET and is_decl_al(u):
         return "\u064e"
     if prev_u in SYN_SUBJ_SET and is_impf_verb(u, min_len=4):
         return "\u064e"
     if prev_u in SYN_JUSS_SET and is_impf_verb(u, min_len=3):
-        return "\u0650" if (next_u and next_u.startswith("ال")) else "\u0652"
+        return "\u0650" if _next_is_al(next_u) else "\u0652"
     return None
 
 
@@ -243,7 +399,10 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
     t0 = time.time()
     verses = []
     for line in quran_tsv.open("r", encoding="utf-8"):
-        s, a, txt = line.rstrip("\n").split("\t")
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        s, a, txt = line.split("\t")
         ws = [parse_word(w) for w in txt.split()]
         verses.append((int(s), int(a), ws))
 
@@ -274,17 +433,11 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
                     m[k][v[i][1]] += 1
         global_ctx[(L, R)] = m
 
-    # Explicit 4-tier priority structure:
-    #   Tier 1 (q_long):  >=4-word rules + explicit longer exceptions to Tier 2/3 overlaps
-    #   Tier 2 (q_3w):    3-word rules (globally consistent OR overridden by Tier 1)
-    #   Tier 3 (q_2w):    2-word ayat rules (globally consistent OR overridden by Tier 1/2)
-    #   Tier 4 (q_1w):    1-word ayat rules (28 standalone ayat; runs AFTER MSA bigrams!)
     q_long = {}   # (bt_tuple, u, la_tuple) -> gold_d
     q_3w = {}     # (bt_tuple, u, la_tuple) -> gold_d
     q_2w = {}     # (bt_tuple, u, la_tuple) -> gold_d
     q_1w = {}     # u -> gold_d
 
-    # First pass: resolve every occurrence where base MSA disagrees with Quran!
     fallback_occ = []
     for s, a, v in verses:
         n = len(v)
@@ -318,11 +471,6 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
             if not resolved:
                 fallback_occ.append((s, a, i, v))
 
-    # Resolve the handful of Ayat that are exact sub-phrases of longer Ayat (e.g. 1:3, 29:62, 44:7, 55:1, 55:3)!
-    # Strategy:
-    #   1. Place the shorter ayah's full-span rule in its appropriate lower tier (q_3w / q_2w / q_1w).
-    #   2. For EVERY occurrence in ANY OTHER ayah where that shorter span matches with a DIFFERENT gold_d,
-    #      add a strict higher-tier disambiguator rule (q_long or q_3w) covering the extra surrounding word(s)!
     def add_exception_for_span(bt_span, target_u, la_span, default_d, lower_tier_name):
         L0, R0 = len(bt_span), len(la_span)
         for s2, a2, v2 in verses:
@@ -332,7 +480,6 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
                 if i2 >= L0 and i2 + R0 < n2:
                     if uv2[i2] == target_u and tuple(uv2[i2 - L0 : i2]) == bt_span and tuple(uv2[i2 + 1 : i2 + 1 + R0]) == la_span:
                         if v2[i2][1] != default_d:
-                            # Find shortest strictly larger globally-consistent window around (s2, a2, i2)
                             picked = False
                             for L, R in WINDOW_SHAPES:
                                 if L < L0 or R < R0 or (L == L0 and R == R0):
@@ -340,7 +487,6 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
                                 if i2 >= L and i2 + R < n2:
                                     k2 = (tuple(uv2[i2 - L : i2]), target_u, tuple(uv2[i2 + 1 : i2 + 1 + R]))
                                     if len(global_ctx[(L, R)][k2]) == 1:
-                                        # Put strictly ABOVE lower_tier_name!
                                         if lower_tier_name in ("q_3w", "q_long") or (L + R + 1) >= 4:
                                             q_long[k2] = v2[i2][1]
                                         else:
@@ -348,7 +494,6 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
                                         picked = True
                                         break
                             if not picked:
-                                # Full ayah context in q_long!
                                 k2 = (tuple(uv2[:i2]), target_u, tuple(uv2[i2 + 1 :]))
                                 q_long[k2] = v2[i2][1]
 
@@ -365,27 +510,13 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
             q_2w[(bt, u, la)] = gold_d
             add_exception_for_span(bt, u, la, gold_d, "q_2w")
         else:
-            # Use full ayah or shortest prefix/suffix span inside this ayah that separates it from exceptions
-            # Pick (0, min(n-1, 7)) for pos 0, or full ayah
             bt = tuple(uv[:i])
             la = tuple(uv[i + 1 : min(n, i + 9)])
             k = (bt, u, la)
-            # Put this default in q_3w (or q_2w) and its longer super-ayah exception in q_long!
             q_3w[k] = gold_d
             add_exception_for_span(bt, u, la, gold_d, "q_3w")
 
-    # Iterative exact verification across ALL 6,236 ayat!
-    # Check that running [q_long -> q_3w -> q_2w -> MSA_bigrams -> q_1w -> MSA_rest] hits 100.000%!
-    def sim_quran_lookup(uv, i):
-        n = len(uv)
-        u = uv[i]
-        # Tier 1: q_long (match longest first)
-        for tier in (q_long, q_3w, q_2w):
-            # Check all (bt, la) lengths present in this tier? Fast lookup via pre-indexed lengths!
-            pass
-
-    for iter_round in range(5):
-        # Index rules by (tier_idx, u) -> list of (bt, la, d) sorted longest first
+    for _ in range(5):
         tier_by_u = [defaultdict(list) for _ in range(3)]
         for ti, tdict in enumerate((q_long, q_3w, q_2w)):
             for (bt, u, la), d in tdict.items():
@@ -411,14 +542,12 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
                 if pred is None:
                     pu = uv[i - 1] if i > 0 else None
                     nu = uv[i + 1] if i + 1 < n else None
-                    # Check MSA bigrams first (matching Pass 2A/2B before Pass 2Q-4)
                     pred = pred_msa_fn(pu, u, nu, q_1w_fallback=q_1w)
                 if pred != gold_d:
                     mismatches.append((s, a, i, v, pred))
 
         if not mismatches:
             break
-        # Auto-patch any remaining mismatch cleanly in q_long (or q_3w)!
         for s, a, i, v, _ in mismatches:
             uv = [x[0] for x in v]
             u, gold_d = v[i]
@@ -573,7 +702,6 @@ def train_model(
         if 1 <= len(w) <= max_word_len and len(raw_lex) < lex_top_k:
             raw_lex[w] = word_diac[w].most_common(1)[0][0]
 
-    # Track words that use dagger alif in MSA so Tashkeela OOV bigrams never overwrite their spelling style
     msa_dagger_words = {w for w, d in raw_lex.items() if any(DAGGER in x for x in d)}
 
     tash_lex_added = 0
@@ -708,20 +836,36 @@ def shift_gsub_lookups(gsub_table, offset: int):
 
 def make_single_lookup(mapping: dict, flags: int = 0):
     st = ot.SingleSubst()
-    st.mapping = mapping
+    st.mapping = dict(mapping)
     return buildLookup([st], flags=flags)
 
 
 def make_mult_lookup(mapping: dict, flags: int = 0):
     st = ot.MultipleSubst()
     st.Format = 1
-    st.mapping = mapping
+    st.mapping = {k: list(v) for k, v in mapping.items()}
+    return buildLookup([st], flags=flags)
+
+
+def make_lig_lookup(lig_map: dict, flags: int = 0):
+    st = ot.LigatureSubst()
+    st.Format = 1
+    st.ligatures = {}
+    for first, entries in lig_map.items():
+        ligs = []
+        for comps, out_g in sorted(entries, key=lambda x: -len(x[0])):
+            lig = ot.Ligature()
+            lig.Component = list(comps)
+            lig.CompCount = len(comps) + 1
+            lig.LigGlyph = out_g
+            ligs.append(lig)
+        st.ligatures[first] = ligs
     return buildLookup([st], flags=flags)
 
 
 def make_class_def(class_map: dict):
     cd = ot.ClassDef()
-    cd.classDefs = class_map
+    cd.classDefs = dict(class_map)
     return cd
 
 
@@ -798,7 +942,9 @@ def build_chunked_chain_subtables(
         bt, inp_tail, la, acts = rule
         return 10 + 2 * (len(bt) + len(inp_tail) + len(la)) + 4 * len(acts)
 
-    base_overhead = 2200
+    max_cls_id = max(rules_by_first_class.keys(), default=0)
+    classdef_est = 6 * (len(input_class_map) + len(backtrack_class_map) + len(lookahead_class_map)) // 3
+    base_overhead = max(2200, 64 + 2 * (max_cls_id + 1) + min(classdef_est, 8000))
     subtables = []
     cur_buckets = defaultdict(list)
     cur_cov = []
@@ -829,7 +975,7 @@ def build_chunked_chain_subtables(
                 flush()
             if cls_id not in cur_buckets:
                 cur_cov.extend(cls_to_glyphs[cls_id])
-                cur_bytes += 4
+                cur_bytes += 4 + 2 * len(cls_to_glyphs[cls_id])
             cur_buckets[cls_id].append(r)
             cur_bytes += rb
     flush()
@@ -837,26 +983,209 @@ def build_chunked_chain_subtables(
 
 
 # ---------------------------------------------------------------------------
-# 3. Font compilation
+# 3. Airtight Arabic Letter Discovery, Two-Tone COLR/CPAL, and Metadata
 # ---------------------------------------------------------------------------
 def add_empty_glyph(font: TTFont, name: str, gdef_class: int = 1):
     font["glyf"].glyphs[name] = Glyph()
     font["hmtx"][name] = (0, 0)
-    font["GDEF"].table.GlyphClassDef.classDefs[name] = gdef_class
+    if "GDEF" in font and font["GDEF"].table.GlyphClassDef:
+        font["GDEF"].table.GlyphClassDef.classDefs[name] = gdef_class
+
+
+def _is_arabic_letter_codepoint(cp: int) -> bool:
+    """True strictly for Unicode Arabic Letter codepoints (Lo/Lm), excluding U+0640 tatweel,
+    Arabic punctuation (، ؛ ؟), digits (٠..٩, ۰..۹), ornate parens (﴿ ﴾), and symbols.
+    """
+    if cp == 0x0640:
+        return False
+    in_arabic_block = (
+        (0x0600 <= cp <= 0x06FF)
+        or (0x0750 <= cp <= 0x077F)
+        or (0x0870 <= cp <= 0x08FF)
+        or (0xFB50 <= cp <= 0xFDFF)
+        or (0xFE70 <= cp <= 0xFEFF)
+    )
+    if not in_arabic_block:
+        return False
+    return unicodedata.category(chr(cp)) in ("Lo", "Lm")
+
+
+def _is_temp_tashkeel_glyph(gname: str) -> bool:
+    if gname.startswith("tashkeel."):
+        return True
+    if gname.endswith((".E", ".DM", ".DE", ".DSE")):
+        return True
+    for suf in (".L", ".DL"):
+        idx = gname.rfind(suf)
+        if idx != -1 and gname[idx + len(suf) :].isdigit():
+            return True
+    return False
+
+
+def discover_arabic_letter_glyphs(font: TTFont) -> list[str]:
+    """Discover all true Arabic letter base/ligature glyphs via Unicode Letter cmap seeds + GSUB traversal.
+
+    Guarantees 0 punctuation (`uni060C`, `uni061B`, `uni061F`), 0 digits (`uni0660..0669`, `uni06F0..06F9`),
+    0 ornate parens (`uniFD3E`, `uniFD3F`), and 0 tatweel/kashida stretchers across Kitab & Scheherazade New.
+    """
+    cmap = font.getBestCmap() or {}
+    gdef_cls = (
+        font["GDEF"].table.GlyphClassDef.classDefs
+        if "GDEF" in font and font["GDEF"].table.GlyphClassDef
+        else {}
+    )
+    gsub = font["GSUB"].table
+    non_letter_cmap_glyphs = {g for cp, g in cmap.items() if not _is_arabic_letter_codepoint(cp)}
+    reached = {
+        g for cp, g in cmap.items()
+        if _is_arabic_letter_codepoint(cp) and gdef_cls.get(g, 1) != 3
+    }
+
+    def is_valid_target(g: str) -> bool:
+        if g in reached or gdef_cls.get(g, 1) == 3 or g in non_letter_cmap_glyphs or _is_temp_tashkeel_glyph(g):
+            return False
+        gl = g.lower()
+        return "kashida" not in gl and "0640" not in g
+
+    changed = True
+    while changed:
+        changed = False
+        for lk in gsub.LookupList.Lookup:
+            for st in lk.SubTable:
+                inner = st.ExtSubTable if hasattr(st, "ExtSubTable") else st
+                ltype = getattr(st, "ExtensionLookupType", lk.LookupType)
+                if ltype == 1:
+                    for k, v in inner.mapping.items():
+                        if k in reached and is_valid_target(v):
+                            reached.add(v)
+                            changed = True
+                elif ltype == 2:
+                    for k, vs in inner.mapping.items():
+                        if k in reached:
+                            for v in vs:
+                                if is_valid_target(v):
+                                    reached.add(v)
+                                    changed = True
+                elif ltype == 3:
+                    for k, vs in inner.alternates.items():
+                        if k in reached:
+                            for v in vs:
+                                if is_valid_target(v):
+                                    reached.add(v)
+                                    changed = True
+                elif ltype == 4:
+                    for first, ligs in inner.ligatures.items():
+                        for lig in ligs:
+                            comps = [first] + list(lig.Component)
+                            if any(c in reached for c in comps) and is_valid_target(lig.LigGlyph):
+                                reached.add(lig.LigGlyph)
+                                changed = True
+
+    gmap = font.getReverseGlyphMap()
+    return sorted(reached, key=gmap.__getitem__)
+
+
+def _append_colr_layer_glyph(font: TTFont, name: str, glyph_obj: Glyph, adv_lsb: tuple[int, int]):
+    order = list(font.getGlyphOrder())
+    if name not in order:
+        order.append(name)
+    font["glyf"].glyphs[name] = glyph_obj
+    font["hmtx"][name] = adv_lsb
+    if "GDEF" in font and font["GDEF"].table.GlyphClassDef:
+        font["GDEF"].table.GlyphClassDef.classDefs[name] = 3
+    font.setGlyphOrder(order)
+    font["glyf"].glyphOrder = order
+
+
+def _split_two_tone_hamza_vowel(font: TTFont, gname: str) -> list[tuple[str, int]] | None:
+    """Split combined hamza+vowel glyphs (`uni0654064E`, `uni0654064F`, `.filled`, `.short`)
+    into two COLR v0 layers: (hamza, 0xFFFF foreground ink) + (vowel, 0 harakat tint).
+    """
+    glyf = font["glyf"]
+    if gname not in glyf or glyf[gname].numberOfContours == 0:
+        return None
+    src = glyf[gname]
+    adv_lsb = font["hmtx"][gname]
+    hamza_name = f"{gname}.colr.hamza"
+    vowel_name = f"{gname}.colr.vowel"
+
+    if src.isComposite():
+        hamza_comps = [c for c in src.components if "hamza" in c.glyphName.lower() or "0654" in c.glyphName]
+        vowel_comps = [c for c in src.components if c not in hamza_comps]
+        if len(hamza_comps) == 1 and vowel_comps:
+            hg = Glyph()
+            hg.numberOfContours = -1
+            hg.components = [copy.deepcopy(hamza_comps[0])]
+            vg = Glyph()
+            vg.numberOfContours = -1
+            vg.components = [copy.deepcopy(c) for c in vowel_comps]
+            _append_colr_layer_glyph(font, hamza_name, hg, adv_lsb)
+            _append_colr_layer_glyph(font, vowel_name, vg, adv_lsb)
+            return [(hamza_name, FOREGROUND_COLOR_INDEX), (vowel_name, 0)]
+        return None
+
+    # Simple outline (e.g. uni0654064F.short): split lowest contour (hamza) from upper contours (damma)
+    if src.numberOfContours < 2:
+        return None
+    coords, end_pts, flags = src.getCoordinates(glyf)
+    contours = []
+    start = 0
+    for ep in end_pts:
+        cc = coords[start : ep + 1]
+        cf = flags[start : ep + 1]
+        ys = [pt[1] for pt in cc]
+        contours.append((min(ys), max(ys), cc, cf))
+        start = ep + 1
+    sorted_idx = sorted(range(len(contours)), key=lambda i: contours[i][0])
+    hamza_idx = sorted_idx[0]
+    if contours[hamza_idx][1] >= min(contours[i][0] for i in sorted_idx[1:]):
+        return None
+
+    def build_simple(indices):
+        g = Glyph()
+        g.numberOfContours = len(indices)
+        all_pts, all_flags, all_ends = [], array.array("B"), []
+        for idx in indices:
+            _, _, cc, cf = contours[idx]
+            all_pts.extend(cc)
+            all_flags.extend(cf)
+            all_ends.append(len(all_pts) - 1)
+        g.coordinates = GlyphCoordinates(all_pts)
+        g.flags = all_flags
+        g.endPtsOfContours = all_ends
+        g.program = ttProgram.Program()
+        g.program.fromBytecode(b"")
+        g.recalcBounds(glyf)
+        return g
+
+    _append_colr_layer_glyph(font, hamza_name, build_simple([hamza_idx]), adv_lsb)
+    _append_colr_layer_glyph(font, vowel_name, build_simple(sorted_idx[1:]), adv_lsb)
+    return [(hamza_name, FOREGROUND_COLOR_INDEX), (vowel_name, 0)]
 
 
 def add_colr_palettes(font: TTFont):
     glyf = font["glyf"]
     mark_glyphs = {
-        "uni064B", "uni064C", "uni064D", "uni064D.lowered", "uni064E", "uni064F",
-        "uni0650", "uni0650.lowered", "uni0651", "uni0652",
-        "uni0651064B", "uni0651064C", "uni0651064D", "uni0651064E", "uni0651064F", "uni06510650",
+        "uni064B", "uni064C", "uni064C.sixNine",
+        "uni064D", "uni064D.lowered",
+        "uni064E", "uni064E06E2",
+        "uni064F", "uni064F.filled", "uni064F.short", "uni064F06E2", "uni064F06E2.short",
+        "uni0650", "uni0650.lowered", "uni065006E2", "uni065006ED",
+        "uni0651", "uni0652", "uni0652.downOpen", "uni0652.leftOpen",
+        "uni0651064B", "uni0651064C", "uni0651064C.sixNine", "uni0651064D", "uni0651064E",
+        "uni0651064F", "uni0651064F.filled", "uni0651064F.short", "uni06510650",
         "uni0670", "uni0670.large", "uni0670.isol", "uni0670.lellah", "uni06510670",
     }
     layers = {}
     for g in sorted(mark_glyphs):
         if g in glyf and glyf[g].numberOfContours != 0:
             layers[g] = [(g, 0)]
+
+    # Two-tone COLR v0 on hamza+vowel ligatures: hamza in foreground ink (0xFFFF), vowel in palette 0!
+    for hg in ("uni0654064E", "uni0654064F", "uni0654064F.filled", "uni0654064F.short"):
+        split = _split_two_tone_hamza_vowel(font, hg)
+        if split is not None:
+            layers[hg] = split
 
     palettes = [
         [(0x25 / 255, 0x63 / 255, 0xEB / 255, 1.0)],  # 0: Default Writing-Aid Blue
@@ -869,72 +1198,202 @@ def add_colr_palettes(font: TTFont):
     font["CPAL"] = buildCPAL(palettes)
 
 
-def set_font_metadata(font: TTFont, family: str = "Tashkeel Kitab"):
+def set_font_metadata(font: TTFont, family: str = "Tashkeel Kitab", style: str = "Regular"):
     name_tbl = font["name"]
+    ps_family = re.sub(r"[^A-Za-z0-9]", "", family)
+    is_bold = style.strip().lower() == "bold"
+    subfamily = "Bold" if is_bold else "Regular"
     entries = {
         1: family,
-        2: "Regular",
-        3: f"2.000;TSKL;{family.replace(' ', '')}-Regular",
-        4: f"{family} Regular",
+        2: subfamily,
+        3: f"2.000;TSKL;{ps_family}-{subfamily}",
+        4: f"{family} {subfamily}",
         5: "Version 2.000",
-        6: f"{family.replace(' ', '')}-Regular",
+        6: f"{ps_family}-{subfamily}",
         10: "OpenType live Arabic MSA & exact 6,236-ayah Quran auto-diacritization font based on Kitab (SIL OFL).",
         16: family,
-        17: "Regular",
+        17: subfamily,
     }
     for nid, val in entries.items():
         name_tbl.setName(val, nid, 3, 1, 0x0409)
         name_tbl.setName(val, nid, 1, 0, 0)
 
+    os2 = font["OS/2"]
+    head = font["head"]
+    if is_bold:
+        os2.usWeightClass = 700
+        os2.fsSelection = (os2.fsSelection | 0x0020) & ~(0x0001 | 0x0040)
+        head.macStyle |= 0x0001
+    else:
+        os2.usWeightClass = 400
+        os2.fsSelection = (os2.fsSelection | 0x0040) & ~(0x0001 | 0x0020)
+        head.macStyle &= ~0x0001
 
-def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Path):
+
+# ---------------------------------------------------------------------------
+# 4. Font compilation
+# ---------------------------------------------------------------------------
+def compile_font(
+    base_font_path: Path,
+    model: dict,
+    out_ttf: Path,
+    out_woff2: Path | None,
+    *,
+    family: str = "Tashkeel Kitab",
+    style: str = "Regular",
+    max_len_tag: int = 9,
+):
+    assert max_len_tag >= 9, f"max_len_tag must be >= 9, got {max_len_tag}"
     t0 = time.time()
     font = TTFont(base_font_path)
     font.flavor = None
+    cmap = font.getBestCmap() or {}
+    order = list(font.getGlyphOrder())
+    existing = set(order)
 
-    A = [f"uni{ord(c):04X}" for c in ARABIC_LETTERS]
-    L = {k: [f"{g}.L{k}" for g in A] for k in range(1, 10)}
+    A = [cmap.get(ord(c), f"uni{ord(c):04X}") for c in ARABIC_LETTERS]
+    L = {k: [f"{g}.L{k}" for g in A] for k in range(1, max_len_tag + 1)}
     E = [f"{g}.E" for g in A]
     DM = [f"{g}.DM" for g in A]
-    DL = {k: [f"{g}.DL{k}" for g in A] for k in range(2, 10)}  # length-preserving word-start done!
+    DL = {k: [f"{g}.DL{k}" for g in A] for k in range(2, max_len_tag + 1)}
     DE = [f"{g}.DE" for g in A]
     DSE = [f"{g}.DSE" for g in A]
-    all_DS = [g for k in range(2, 10) for g in DL[k]]
 
-    # Temporary syntactic space glyphs (Pass 2S) + blank mark glyph (ss01/ss02)
+    # Transparent alias glyphs (U+0671 Alif Wasla, U+06CC Farsi Yeh, U+06A9 Keheh)
+    active_aliases: dict[str, int] = {}
+    alias_nom: dict[str, str] = {}
+    alias_L: dict[str, dict[int, str]] = {}
+    alias_E: dict[str, str] = {}
+    alias_DM: dict[str, str] = {}
+    alias_DL: dict[str, dict[int, str]] = {}
+    alias_DE: dict[str, str] = {}
+    alias_DSE: dict[str, str] = {}
+    for ach, canon_ch in LETTER_ALIASES.items():
+        gn = cmap.get(ord(ach))
+        if gn and gn in existing and gn not in A:
+            active_aliases[ach] = LETTER_TO_IDX[canon_ch]
+            alias_nom[ach] = gn
+            alias_L[ach] = {k: f"{gn}.L{k}" for k in range(1, max_len_tag + 1)}
+            alias_E[ach] = f"{gn}.E"
+            alias_DM[ach] = f"{gn}.DM"
+            alias_DL[ach] = {k: f"{gn}.DL{k}" for k in range(2, max_len_tag + 1)}
+            alias_DE[ach] = f"{gn}.DE"
+            alias_DSE[ach] = f"{gn}.DSE"
+
+    # Temporary syntactic space glyphs (Pass 2S), E_SKIP glyphs (Pass 2S), and helper marks
     SP_PREP = "tashkeel.sp.prep"
     SP_ACC = "tashkeel.sp.acc"
     SP_AN = "tashkeel.sp.an"
     SP_SUBJ = "tashkeel.sp.subj"
     SP_JUSS = "tashkeel.sp.juss"
     SYN_SPACES = [SP_PREP, SP_ACC, SP_AN, SP_SUBJ, SP_JUSS]
-    BLANK_MARK = "tashkeel.blank"
 
-    order = list(font.getGlyphOrder())
+    E_SKIP = [f"tashkeel.p2s.eskip.{i}" for i in range(36)]
+    AL_E_SKIP = {ach: f"tashkeel.p2s.eskip.u{ord(ach):04x}" for ach in active_aliases}
+
+    BLANK_MARK = "tashkeel.blank"
+    USER_SHADDA_MARK = "tashkeel.user_shadda"
+    TATWEEL_NOMINAL = cmap.get(0x0640, "uni0640")
+    HAS_TATWEEL = TATWEEL_NOMINAL in existing
+    TATWEEL_MARK = "tashkeel.tatweel"
+    WAQF_SPACE_MARK = "tashkeel.waqf_space"
+
+    space_glyphs = list(dict.fromkeys(g for g in (cmap.get(0x20, "space"), cmap.get(0xA0, "uni00A0")) if g and g in existing))
+
     new_base_glyphs = []
-    for k in range(1, 10):
+    for k in range(1, max_len_tag + 1):
         new_base_glyphs.extend(L[k])
-    for k in range(2, 10):
+    for k in range(2, max_len_tag + 1):
         new_base_glyphs.extend(DL[k])
-    new_base_glyphs.extend(E + DM + DE + DSE + SYN_SPACES)
+    new_base_glyphs.extend(E + DM + DE + DSE + SYN_SPACES + E_SKIP)
+    for ach in active_aliases:
+        for k in range(1, max_len_tag + 1):
+            new_base_glyphs.append(alias_L[ach][k])
+        for k in range(2, max_len_tag + 1):
+            new_base_glyphs.append(alias_DL[ach][k])
+        new_base_glyphs.extend([alias_E[ach], alias_DM[ach], alias_DE[ach], alias_DSE[ach], AL_E_SKIP[ach]])
 
     for g in new_base_glyphs:
-        order.append(g)
-        add_empty_glyph(font, g, gdef_class=1)
-    order.append(BLANK_MARK)
-    add_empty_glyph(font, BLANK_MARK, gdef_class=3)
+        if g not in existing:
+            order.append(g)
+            existing.add(g)
+            add_empty_glyph(font, g, gdef_class=1)
+
+    active_waqf_symbols = {nom: tmp for nom, tmp in WAQF_SYMBOL_REMAP.items() if nom in existing}
+    active_waqf_marks = [g for g in WAQF_COMBINING_GLYPHS if g in existing] + list(active_waqf_symbols.values())
+    new_mark_glyphs = [BLANK_MARK, USER_SHADDA_MARK]
+    if HAS_TATWEEL:
+        new_mark_glyphs.append(TATWEEL_MARK)
+    new_mark_glyphs.extend(active_waqf_symbols.values())
+    if active_waqf_marks and space_glyphs:
+        new_mark_glyphs.append(WAQF_SPACE_MARK)
+
+    for g in new_mark_glyphs:
+        if g not in existing:
+            order.append(g)
+            existing.add(g)
+            add_empty_glyph(font, g, gdef_class=3)
 
     font.setGlyphOrder(order)
     font["glyf"].glyphOrder = order
     gmap = font.getReverseGlyphMap()
+
+    all_A = list(A) + [alias_nom[a] for a in active_aliases]
+    all_L = {k: list(L[k]) + [alias_L[a][k] for a in active_aliases] for k in range(1, max_len_tag + 1)}
+
+    def expand_alias_cov(cov: list[str]) -> list[str]:
+        if not active_aliases:
+            return cov
+        out = list(cov)
+        gset = set(out)
+        for ach, cidx in active_aliases.items():
+            pairs = [
+                (A[cidx], alias_nom[ach]), (DM[cidx], alias_DM[ach]),
+                (E[cidx], alias_E[ach]), (DE[cidx], alias_DE[ach]), (DSE[cidx], alias_DSE[ach]),
+                (E_SKIP[cidx], AL_E_SKIP[ach]),
+            ]
+            for k in range(1, max_len_tag + 1):
+                pairs.append((L[k][cidx], alias_L[ach][k]))
+            for k in range(2, max_len_tag + 1):
+                pairs.append((DL[k][cidx], alias_DL[ach][k]))
+            for cg, ag in pairs:
+                if cg in gset and ag not in gset:
+                    out.append(ag)
+                    gset.add(ag)
+        return out
+
+    def expand_alias_cls(cls_map: dict[str, int]) -> dict[str, int]:
+        if not active_aliases:
+            return cls_map
+        out = dict(cls_map)
+        for ach, cidx in active_aliases.items():
+            pairs = [
+                (A[cidx], alias_nom[ach]), (DM[cidx], alias_DM[ach]),
+                (E[cidx], alias_E[ach]), (DE[cidx], alias_DE[ach]), (DSE[cidx], alias_DSE[ach]),
+                (E_SKIP[cidx], AL_E_SKIP[ach]),
+            ]
+            for k in range(1, max_len_tag + 1):
+                pairs.append((L[k][cidx], alias_L[ach][k]))
+            for k in range(2, max_len_tag + 1):
+                pairs.append((DL[k][cidx], alias_DL[ach][k]))
+            for cg, ag in pairs:
+                if cg in out and ag not in out:
+                    out[ag] = out[cg]
+        return out
 
     to_done = {}
     for i in range(36):
         to_done[A[i]] = DM[i]
         to_done[E[i]] = DE[i]
         to_done[L[1][i]] = DSE[i]
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             to_done[L[k][i]] = DL[k][i]
+    for ach in active_aliases:
+        to_done[alias_nom[ach]] = alias_DM[ach]
+        to_done[alias_E[ach]] = alias_DE[ach]
+        to_done[alias_L[ach][1]] = alias_DSE[ach]
+        for k in range(2, max_len_tag + 1):
+            to_done[alias_L[ach][k]] = alias_DL[ach][k]
 
     # Atomic helper sub-lookups (18 diacritic classes -> [to_done[g], *marks])
     lookups = []
@@ -942,21 +1401,27 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     for d in DIAC_CLASSES:
         marks = DIAC_TO_MARK_GLYPHS[d]
         if not marks:
-            lk = make_single_lookup(dict(to_done), flags=0)
+            lk = make_single_lookup(to_done, flags=0)
         else:
             lk = make_mult_lookup({g: [dg] + marks for g, dg in to_done.items()}, flags=0)
         diac_lk_idx[d] = len(lookups)
         lookups.append(lk)
 
     a_to_L_idx = {}
-    for k in range(1, 10):
+    for k in range(1, max_len_tag + 1):
+        m = {A[i]: L[k][i] for i in range(36)}
+        for ach in active_aliases:
+            m[alias_nom[ach]] = alias_L[ach][k]
         a_to_L_idx[k] = len(lookups)
-        lookups.append(make_single_lookup({A[i]: L[k][i] for i in range(36)}, flags=0))
+        lookups.append(make_single_lookup(m, flags=0))
+
+    e_map = {A[i]: E[i] for i in range(36)}
+    for ach in active_aliases:
+        e_map[alias_nom[ach]] = alias_E[ach]
     a_to_E_idx = len(lookups)
-    lookups.append(make_single_lookup({A[i]: E[i] for i in range(36)}, flags=0))
+    lookups.append(make_single_lookup(e_map, flags=0))
     protect_done_idx = diac_lk_idx[""]
 
-    space_glyphs = [g for g in ("space", "uni00A0") if g in gmap]
     sp_to_idx = {}
     for sp_g in SYN_SPACES:
         sp_to_idx[sp_g] = len(lookups)
@@ -965,50 +1430,168 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ccmp_main_indices = []
 
     # ------------------------------------------------------------------
-    # PASS 0A & 0B: Word-start length tagging (@L1..@L9) & word-end (@E)
+    # PASS 0-pre: Hide tatweel (U+0640), GDEF-1 waqf symbols (۞/۩), and extra spaces after waqf marks
     # ------------------------------------------------------------------
-    p0a_bt = {g: 1 for g in A + [x for k in range(1, 10) for x in L[k]]}
-    p0a_inp = {g: 1 for g in A}
-    p0a_la = {g: 1 for g in A}
-    p0a_rules = {
-        1: [
-            ([1], [], [], []),
-            ([], [], [1] * 8, [(0, a_to_L_idx[9])]),
-            ([], [], [1] * 7, [(0, a_to_L_idx[8])]),
-            ([], [], [1] * 6, [(0, a_to_L_idx[7])]),
-            ([], [], [1] * 5, [(0, a_to_L_idx[6])]),
-            ([], [], [1] * 4, [(0, a_to_L_idx[5])]),
-            ([], [], [1] * 3, [(0, a_to_L_idx[4])]),
-            ([], [], [1] * 2, [(0, a_to_L_idx[3])]),
-            ([], [], [1] * 1, [(0, a_to_L_idx[2])]),
-            ([], [], [],      [(0, a_to_L_idx[1])]),
-        ]
-    }
-    st_p0a = make_chain_fmt2_subtable(gmap, p0a_inp, p0a_bt, p0a_la, p0a_rules, A)
+    pre_hide_map = dict(active_waqf_symbols)
+    if HAS_TATWEEL:
+        pre_hide_map[TATWEEL_NOMINAL] = TATWEEL_MARK
+    if pre_hide_map:
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(make_single_lookup(pre_hide_map, flags=0))
+
+    if active_waqf_marks and space_glyphs:
+        sp_to_waqf_idx = len(lookups)
+        lookups.append(make_single_lookup({s: WAQF_SPACE_MARK for s in space_glyphs}, flags=0))
+        bt_waqf = {w: 1 for w in active_waqf_marks}
+        for s in space_glyphs:
+            bt_waqf[s] = 2
+        bt_waqf[WAQF_SPACE_MARK] = 2  # inductive collapse for consecutive waqfs (e.g. Quran 36:52 `ۜ ۗ`)
+        st_waqf = make_chain_fmt2_subtable(
+            gmap, {s: 1 for s in space_glyphs}, bt_waqf, {},
+            {1: [([1, 2], [], [], [(0, sp_to_waqf_idx)])]},
+            space_glyphs,
+        )
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(wrap_extension_lookup([st_waqf], flags=0))
+
+    # ------------------------------------------------------------------
+    # PASS 0A & 0B: Word-start length tagging (@L1..@L{max_len_tag}) & word-end (@E) [IgnoreMarks]
+    # ------------------------------------------------------------------
+    p0a_bt = {g: 1 for g in all_A + [x for k in range(1, max_len_tag + 1) for x in all_L[k]]}
+    p0a_inp = {g: 1 for g in all_A}
+    p0a_la = {g: 1 for g in all_A}
+    p0a_rule_list = [([1], [], [], [])]
+    for k in range(max_len_tag, 1, -1):
+        p0a_rule_list.append(([], [], [1] * (k - 1), [(0, a_to_L_idx[k])]))
+    p0a_rule_list.append(([], [], [], [(0, a_to_L_idx[1])]))
+    st_p0a = make_chain_fmt2_subtable(gmap, p0a_inp, p0a_bt, p0a_la, {1: p0a_rule_list}, all_A)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_p0a], flags=IGNORE_MARKS))
 
     p0b_rules = {1: [([], [], [1], []), ([], [], [], [(0, a_to_E_idx)])]}
-    st_p0b = make_chain_fmt2_subtable(gmap, p0a_inp, {}, p0a_la, p0b_rules, A)
+    st_p0b = make_chain_fmt2_subtable(gmap, p0a_inp, {}, p0a_la, p0b_rules, all_A)
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_p0b], flags=IGNORE_MARKS))
 
     # ------------------------------------------------------------------
-    # PASS 1: Protect letters already followed by a user-typed diacritic
+    # PASS 1A & 1B: Improved partial-vocalization guard [flags=0]
+    #   - Locks letters on vocalization marks (incl. shadda+V, reversed V+shadda, post-tatweel marks,
+    #     carrier-alif tanwin Xاً/Xىً/Xاًّ/Xّاً, keyboard لاَ/لاَّ)
+    #   - Pre-locks U+0671 Alif Wasla (no vowel on wasla), Hijri هـ, and plain ا before standalone ّ (لاّ)
+    #   - Tags standalone shadda (e.g. أسّسْتُ, إنّ, هلاّ) as tashkeel.user_shadda so Passes 2-4 place the vowel
     # ------------------------------------------------------------------
-    p1_glyphs = list(to_done.keys())
-    p1_inp = {g: 1 for g in p1_glyphs}
-    p1_la = {m: 1 for m in USER_MARK_GLYPHS if m in gmap}
-    p1_rules = {1: [([], [], [1], [(0, protect_done_idx)])]}
-    st_p1 = make_chain_fmt2_subtable(gmap, p1_inp, {}, p1_la, p1_rules, p1_glyphs)
+    prelock_glyphs = set()
+    for ach in PRELOCK_ALIASES:
+        if ach in active_aliases:
+            prelock_glyphs.update([alias_nom[ach], alias_E[ach]] + [alias_L[ach][k] for k in range(1, max_len_tag + 1)])
+
+    hijri_heh = L[1][LETTER_TO_IDX["ه"]]
+    lam_idx = LETTER_TO_IDX["ل"]
+    alif_idx = LETTER_TO_IDX["ا"]
+    maqsura_idx = LETTER_TO_IDX["ى"]
+    nonfinal_lams = {A[lam_idx]} | {L[k][lam_idx] for k in range(2, max_len_tag + 1)}
+    plain_alifs = {A[alif_idx], E[alif_idx]}
+
+    all_unlocked = list(to_done.keys())
+    p1a_inp = {}
+    for g in all_unlocked:
+        if g in prelock_glyphs:
+            p1a_inp[g] = 2
+        elif g == hijri_heh and HAS_TATWEEL:
+            p1a_inp[g] = 3
+        elif g in nonfinal_lams:
+            p1a_inp[g] = 4
+        elif g in plain_alifs:
+            p1a_inp[g] = 5
+        else:
+            p1a_inp[g] = 1
+
+    p1a_la = {}
+    for m in USER_VOWEL_MARK_GLYPHS:
+        if m in gmap:
+            p1a_la[m] = 5 if m == "uni064B" else 1
+    if "uni0651" in gmap:
+        p1a_la["uni0651"] = 2
+    if HAS_TATWEEL:
+        p1a_la[TATWEEL_MARK] = 3
+    for hm in ("uni0654", "uni0655", "uni0653"):
+        if hm in gmap and hm not in p1a_la:
+            p1a_la[hm] = 4
+    p1a_la[E[alif_idx]] = 6
+    p1a_la[E[maqsura_idx]] = 6
+    p1a_la[A[alif_idx]] = 7
+    if "\u0671" in active_aliases:
+        p1a_la[alias_E["\u0671"]] = 6
+        p1a_la[alias_nom["\u0671"]] = 7
+
+    lock_act = [(0, protect_done_idx)]
+    has_fathatan = any(v == 5 for v in p1a_la.values())
+    vowel_cls_list = [1, 5] if has_fathatan else [1]
+    vowel_lock_rules = []
+    for vc in vowel_cls_list:
+        vowel_lock_rules.append(([], [], [vc], lock_act))
+        vowel_lock_rules.append(([], [], [2, vc], lock_act))
+    if HAS_TATWEEL:
+        for vc in vowel_cls_list:
+            vowel_lock_rules.append(([], [], [3, vc], lock_act))
+            vowel_lock_rules.append(([], [], [3, 2, vc], lock_act))
+            vowel_lock_rules.append(([], [], [3, 3, vc], lock_act))
+    if any(v == 4 for v in p1a_la.values()):
+        for vc in vowel_cls_list:
+            vowel_lock_rules.append(([], [], [4, vc], lock_act))
+            vowel_lock_rules.append(([], [], [4, 2, vc], lock_act))
+    if has_fathatan:
+        vowel_lock_rules.extend([
+            ([], [], [6, 5], lock_act),
+            ([], [], [6, 2, 5], lock_act),
+            ([], [], [2, 6, 5], lock_act),
+        ])
+
+    lam_alif_vowel_rules = [
+        ([], [], [6, 1], lock_act),
+        ([], [], [6, 2, 1], lock_act),
+        ([], [], [7, 1], lock_act),
+        ([], [], [7, 2, 1], lock_act),
+    ]
+    if has_fathatan:
+        lam_alif_vowel_rules.extend([([], [], [7, 5], lock_act), ([], [], [7, 2, 5], lock_act)])
+
+    p1a_rules = {
+        1: list(vowel_lock_rules),
+        4: list(vowel_lock_rules) + lam_alif_vowel_rules,
+        5: list(vowel_lock_rules) + [([], [], [2], lock_act)],
+    }
+    if prelock_glyphs:
+        p1a_rules[2] = [([], [], [], lock_act)]
+    if HAS_TATWEEL:
+        p1a_rules[3] = [([], [], [3], lock_act)] + list(vowel_lock_rules)
+
+    st_p1a = make_chain_fmt2_subtable(gmap, p1a_inp, {}, p1a_la, p1a_rules, all_unlocked)
     ccmp_main_indices.append(len(lookups))
-    lookups.append(wrap_extension_lookup([st_p1], flags=0))
+    lookups.append(wrap_extension_lookup([st_p1a], flags=0))
+
+    if "uni0651" in gmap:
+        shadda_to_user_idx = len(lookups)
+        lookups.append(make_single_lookup({"uni0651": USER_SHADDA_MARK}, flags=0))
+        p1b_bt = {g: 1 for g in all_unlocked if g not in prelock_glyphs}
+        p1b_bt[DM[alif_idx]] = 3
+        p1b_bt[DE[alif_idx]] = 3
+        p1b_la = {m: 1 for m in USER_VOWEL_MARK_GLYPHS if m in gmap}
+        p1b_rules = [
+            ([], [], [1], []),
+            ([1], [], [], [(0, shadda_to_user_idx)]),
+            ([3], [], [], [(0, shadda_to_user_idx)]),
+        ]
+        if HAS_TATWEEL:
+            p1b_bt[TATWEEL_MARK] = 2
+            p1b_rules.append(([2, 1], [], [], [(0, shadda_to_user_idx)]))
+        st_p1b = make_chain_fmt2_subtable(gmap, {"uni0651": 1}, p1b_bt, p1b_la, {1: p1b_rules}, ["uni0651"])
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(wrap_extension_lookup([st_p1b], flags=0))
 
     # ------------------------------------------------------------------
-    # Shared class maps for Quran, Bigrams, and Lexicon
+    # Shared class maps for Quran, Bigrams, and Lexicon (including aliases!)
     # ------------------------------------------------------------------
-    # Word input allows DL/DM/DE so partially user-vocalized words (e.g. بِسم, كُتِب)
-    # STILL match Quran, Bigrams, and Lexicon while diac_lk_idx skips already-done letters!
     word_inp_cls = {}
     for i in range(36):
         word_inp_cls[A[i]] = 1 + i
@@ -1016,30 +1599,31 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         word_inp_cls[E[i]] = 37 + i
         word_inp_cls[DE[i]] = 37 + i
         word_inp_cls[L[1][i]] = 73 + i
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             word_inp_cls[L[k][i]] = 73 + (k - 1) * 36 + i
             word_inp_cls[DL[k][i]] = 73 + (k - 1) * 36 + i
+    word_inp_cls = expand_alias_cls(word_inp_cls)
     lex_inp_cls = word_inp_cls
 
     def word_input_classes(w: str):
         n = len(w)
-        lk = min(n, 9)
+        lk = min(n, max_len_tag)
         cls0 = 73 + (lk - 1) * 36 + LETTER_TO_IDX[w[0]]
         if n == 1:
             return cls0, []
         tail = [1 + LETTER_TO_IDX[ch] for ch in w[1:-1]] + [37 + LETTER_TO_IDX[w[-1]]]
         return cls0, tail
 
-    # Multi-word Backtrack / LookAhead class maps (invariant to done/not-done!)
     prev_bt_cls = {g: 1 for g in space_glyphs}
     for i in range(36):
-        for k in range(1, 10):
+        for k in range(1, max_len_tag + 1):
             prev_bt_cls[L[k][i]] = 2 + i
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             prev_bt_cls[DL[k][i]] = 2 + i
         prev_bt_cls[DSE[i]] = 2 + i
         for g in (A[i], E[i], DM[i], DE[i]):
             prev_bt_cls[g] = 38 + i
+    prev_bt_cls = expand_alias_cls(prev_bt_cls)
 
     def prev_word_bt_classes(pw: str):
         res = [1]
@@ -1052,7 +1636,6 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         return res
 
     def prev_words_bt_classes(words_tuple):
-        # words_tuple is in logical order (w_{-k}, ..., w_{-1}); backtrack is reversed (closest first!)
         res = []
         for pw in reversed(words_tuple):
             res.extend(prev_word_bt_classes(pw))
@@ -1062,11 +1645,12 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     for i in range(36):
         for g in (E[i], L[1][i], DE[i], DSE[i]):
             next_la_cls[g] = 2 + i
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             next_la_cls[L[k][i]] = 38 + i
             next_la_cls[DL[k][i]] = 38 + i
         for g in (A[i], DM[i]):
             next_la_cls[g] = 38 + i
+    next_la_cls = expand_alias_cls(next_la_cls)
 
     def next_word_la_classes(nw: str):
         res = [1]
@@ -1092,7 +1676,6 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         def emit_quran_tier(tier_name: str, items: list):
             if not items:
                 return
-            # Sort longest context first inside every bucket
             sorted_items = sorted(items, key=lambda kv: (-(len(kv[0][0]) + len(kv[0][2])), -len(kv[0][1]), kv[0]))
             buckets = defaultdict(list)
             for (bt_words, w, la_words), d in sorted_items:
@@ -1137,7 +1720,7 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     print(f"  {'Pass 2B (Next Bigrams)':24s}: {len(model['next_bigrams']):6,} rules -> {len(st_p2b):2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 2Q-4: Standalone 1-word Quran ayat (28 ayat, runs AFTER bigrams!)
+    # PASS 2Q-4: Standalone 1-word Quran ayat (runs AFTER bigrams!)
     # ------------------------------------------------------------------
     if quran and quran["q_1w"]:
         q1_buckets = defaultdict(list)
@@ -1151,13 +1734,24 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         print(f"  {'Pass 2Q-4 (Quran 1w)':24s}: {len(quran['q_1w']):6,} rules -> {len(st_q1):2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 2S: General Arabic Syntactic Case Rules (~180 rules, ~4 KB!)
-    #   Step 2S-A: Tag space following PREPS / ACC / AN / SUBJ / JUSS
-    #   Step 2S-B: Apply word-final case ending to untagged E[ch] (preserving stem for Pass 3/4!)
+    # PASS 2S: General Arabic Syntactic Case Rules (exact mirror of predict_syntax_last!)
+    #   2S-A:  Tag spaces following PREPS / ACC / AN / SUBJ / JUSS
+    #   2S-B1: Compact Format-2 (Tier 0 mabni skip, Tier 1A pre-الـ sandhi, Tier 2 diptotes,
+    #          Tier 3 geminate/nisba final-shadda preservation, Tier 4 broken -ات)
+    #   2S-B2: General Format-3 families (with pronoun-suffix & alias protection)
+    #   2S-C:  Restore E_SKIP -> E before Pass 3 Lexicon
     # ------------------------------------------------------------------
+    eskip_map = {E[i]: E_SKIP[i] for i in range(36)}
+    unskip_map = {E_SKIP[i]: E[i] for i in range(36)}
+    for ach in active_aliases:
+        eskip_map[alias_E[ach]] = AL_E_SKIP[ach]
+        unskip_map[AL_E_SKIP[ach]] = alias_E[ach]
+    lk_eskip_idx = len(lookups)
+    lookups.append(make_single_lookup(eskip_map, flags=0))
+
     sp_tag_inp = {g: 1 for g in space_glyphs}
     sp_tag_rules = {1: []}
-    # Backtrack for a space directly after particle word w: [w[-1], ..., w[0]] (NO leading space class!)
+
     def particle_bt(pw: str):
         if len(pw) == 1:
             return [2 + LETTER_TO_IDX[pw[0]]]
@@ -1176,21 +1770,108 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup([st_2sa], flags=IGNORE_MARKS))
 
-    # Step 2S-B: Match untagged word-end E[ch] via Format 3 Coverage rules (independent coverage per position!)
+    # Step 2S-B1: Compact Format-2 rules (Tiers 0, 1A, 2, 3, 4)
+    k_range = range(2, max_len_tag + 1)
+    k_range_3 = range(3, max_len_tag + 1)
+    cov_any_space = space_glyphs + SYN_SPACES
+
+    e_inp_cls = expand_alias_cls({E[i]: 1 + i for i in range(36)})
+    syn_word_bt_cls = {}
+    for i in range(36):
+        for k in k_range:
+            syn_word_bt_cls[L[k][i]] = 2 + i
+            syn_word_bt_cls[DL[k][i]] = 2 + i
+        syn_word_bt_cls[A[i]] = 38 + i
+        syn_word_bt_cls[DM[i]] = 38 + i
+    syn_word_bt_cls = expand_alias_cls(syn_word_bt_cls)
+
+    def word_prefix_bt(w: str):
+        res = [38 + LETTER_TO_IDX[w[idx]] for idx in range(len(w) - 2, 0, -1)]
+        res.append(2 + LETTER_TO_IDX[w[0]])
+        return res
+
+    syn_la_al_cls = {g: 1 for g in cov_any_space}
+    for k in k_range_3:
+        syn_la_al_cls[L[k][alif_idx]] = 2
+        syn_la_al_cls[DL[k][alif_idx]] = 2
+    syn_la_al_cls[A[lam_idx]] = 3
+    syn_la_al_cls[DM[lam_idx]] = 3
+    syn_la_al_cls = expand_alias_cls(syn_la_al_cls)
+
+    b1_subtables = []
+    # Tier 0: Exact indeclinable / false-positive skip (`E -> E_SKIP`)
+    t0_buckets = defaultdict(list)
+    for w in sorted(SYN_SKIP_WORDS, key=lambda s: (-len(s), s)):
+        if 2 <= len(w) <= 12:
+            t0_buckets[1 + LETTER_TO_IDX[w[-1]]].append((word_prefix_bt(w), [], [], [(0, lk_eskip_idx)]))
+    b1_subtables.extend(build_chunked_chain_subtables(gmap, e_inp_cls, syn_word_bt_cls, {}, t0_buckets))
+
+    # Tier 1A: Pre-الـ sandhi (التقاء الساكنين)
+    t1_buckets = defaultdict(list)
+    for w, target_d in sorted(SYN_ILTIQA_BEFORE_AL.items(), key=lambda kv: (-len(kv[0]), kv[0])):
+        t1_buckets[1 + LETTER_TO_IDX[w[-1]]].append((word_prefix_bt(w), [], [1, 2, 3], [(0, diac_lk_idx[target_d])]))
+    b1_subtables.extend(build_chunked_chain_subtables(gmap, e_inp_cls, syn_word_bt_cls, syn_la_al_cls, t1_buckets))
+
+    # Tier 2: Diptote proper names after SP_PREP -> fatha
+    t2_bt_cls = dict(syn_word_bt_cls)
+    t2_bt_cls[SP_PREP] = 74
+    t2_buckets = defaultdict(list)
+    for w in sorted(SYN_DIPTOTE_NAMES, key=lambda s: (-len(s), s)):
+        if 2 <= len(w) <= 12:
+            t2_buckets[1 + LETTER_TO_IDX[w[-1]]].append((word_prefix_bt(w) + [74], [], [], [(0, diac_lk_idx["\u064e"])]))
+    b1_subtables.extend(build_chunked_chain_subtables(gmap, e_inp_cls, t2_bt_cls, {}, t2_buckets))
+
+    # Tier 3: Final-shadda geminate & nisba preservation (الـ and attached بالـ/كالـ/للـ)
+    t3_bt_cls = dict(syn_word_bt_cls)
+    t3_bt_cls[SP_PREP] = 74
+    t3_bt_cls[SP_ACC] = 75
+    t3_bt_cls[SP_AN] = 75
+    t3_buckets = defaultdict(list)
+    for w in sorted(SYN_FINAL_SHADDA_AL, key=lambda s: (-len(s), s)):
+        pbt = word_prefix_bt(w)
+        c0 = 1 + LETTER_TO_IDX[w[-1]]
+        t3_buckets[c0].append((pbt + [74], [], [], [(0, diac_lk_idx["\u0651\u0650"])]))
+        t3_buckets[c0].append((pbt + [75], [], [], [(0, diac_lk_idx["\u0651\u064e"])]))
+        t3_buckets[c0].append((pbt, [], [], [(0, lk_eskip_idx)]))
+    for w in sorted(SYN_FINAL_SHADDA_ATT, key=lambda s: (-len(s), s)):
+        c0 = 1 + LETTER_TO_IDX[w[-1]]
+        t3_buckets[c0].append((word_prefix_bt(w), [], [], [(0, diac_lk_idx["\u0651\u0650"])]))
+    b1_subtables.extend(build_chunked_chain_subtables(gmap, e_inp_cls, t3_bt_cls, {}, t3_buckets))
+
+    # Tier 4: Broken plurals in -ات after إن/أن -> fatha (before sound fem plural kasra!)
+    t4_bt_cls = dict(syn_word_bt_cls)
+    t4_bt_cls[SP_ACC] = 75
+    t4_bt_cls[SP_AN] = 75
+    t4_buckets = defaultdict(list)
+    for w in sorted(SYN_BROKEN_AT_AL, key=lambda s: (-len(s), s)):
+        if 6 <= len(w) <= 12:
+            t4_buckets[1 + LETTER_TO_IDX[w[-1]]].append((word_prefix_bt(w) + [75], [], [], [(0, diac_lk_idx["\u064e"])]))
+    b1_subtables.extend(build_chunked_chain_subtables(gmap, e_inp_cls, t4_bt_cls, {}, t4_buckets))
+
+    ccmp_main_indices.append(len(lookups))
+    lookups.append(wrap_extension_lookup(b1_subtables, flags=IGNORE_MARKS))
+
+    # Step 2S-B2: General syntactic families (Format 3, alias-aware, pronoun-suffix guarded!)
     all_mid = [A[i] for i in range(36)] + [DM[i] for i in range(36)]
     e_decl_no_ta_nun = [E[i] for i, c in enumerate(ARABIC_LETTERS) if c not in DECL_BAD_END and c not in ("ة", "ن")]
     e_ta = [E[LETTER_TO_IDX["ة"]]]
     e_nun = [E[LETTER_TO_IDX["ن"]]]
+    e_mim = [E[LETTER_TO_IDX["م"]]]
+    e_teh = [E[LETTER_TO_IDX["ت"]]]
+    e_idafa_no_nm = [E[i] for i, c in enumerate(ARABIC_LETTERS) if c not in IDAFA_BAD_END and c not in ("ن", "م")]
+    e_verb_no_nm = [E[i] for i, c in enumerate(ARABIC_LETTERS) if c not in VERB_BAD_END and c not in ("ن", "م")]
     mid_ywa = [A[LETTER_TO_IDX[c]] for c in "يوا"] + [DM[LETTER_TO_IDX[c]] for c in "يوا"]
+    mid_ywahk = [A[LETTER_TO_IDX[c]] for c in "يواهك"] + [DM[LETTER_TO_IDX[c]] for c in "يواهك"]
+    mid_hkt = [A[LETTER_TO_IDX[c]] for c in "هكت"] + [DM[LETTER_TO_IDX[c]] for c in "هكت"]
 
     def make_chain_fmt3_subtable(bt_covs: list, inp_covs: list, la_covs: list, actions: list):
         st = ot.ChainContextSubst()
         st.Format = 3
-        st.BacktrackCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in bt_covs]
+        st.BacktrackCoverage = [buildCoverage(sorted(set(expand_alias_cov(c)), key=gmap.__getitem__), gmap) for c in bt_covs]
         st.BacktrackGlyphCount = len(st.BacktrackCoverage)
-        st.InputCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in inp_covs]
+        st.InputCoverage = [buildCoverage(sorted(set(expand_alias_cov(c)), key=gmap.__getitem__), gmap) for c in inp_covs]
         st.InputGlyphCount = len(st.InputCoverage)
-        st.LookAheadCoverage = [buildCoverage(sorted(set(c), key=gmap.__getitem__), gmap) for c in la_covs]
+        st.LookAheadCoverage = [buildCoverage(sorted(set(expand_alias_cov(c)), key=gmap.__getitem__), gmap) for c in la_covs]
         st.LookAheadGlyphCount = len(st.LookAheadCoverage)
         recs = []
         for seq_idx, lk_idx in sorted(actions, reverse=True):
@@ -1204,73 +1885,87 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
 
     cov_any_mid = all_mid
     cov_mid_not_ywa = [g for g in all_mid if g not in set(mid_ywa)]
-    cov_mid_lam = [A[LETTER_TO_IDX["ل"]], DM[LETTER_TO_IDX["ل"]]]
+    cov_mid_not_ywahk = [g for g in all_mid if g not in set(mid_ywahk)]
+    cov_mid_not_hkt = [g for g in all_mid if g not in set(mid_hkt)]
+    cov_mid_lam = [A[lam_idx], DM[lam_idx]]
     cov_mid_non_lam = [g for g in all_mid if g not in set(cov_mid_lam)]
-    cov_mid_alif = [A[LETTER_TO_IDX["ا"]], DM[LETTER_TO_IDX["ا"]]]
+    cov_mid_alif = [A[alif_idx], DM[alif_idx]]
     cov_mid_bk = [A[LETTER_TO_IDX[c]] for c in "بك"] + [DM[LETTER_TO_IDX[c]] for c in "بك"]
-    cov_st_alif = [L[k][LETTER_TO_IDX["ا"]] for k in range(2, 10)] + [DL[k][LETTER_TO_IDX["ا"]] for k in range(2, 10)]
-    cov_st_lam = [L[k][LETTER_TO_IDX["ل"]] for k in range(2, 10)] + [DL[k][LETTER_TO_IDX["ل"]] for k in range(2, 10)]
-    cov_st_bk = [L[k][LETTER_TO_IDX[c]] for c in "بك" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "بك" for k in range(2, 10)]
-    cov_st_wf = [L[k][LETTER_TO_IDX[c]] for c in "وف" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "وف" for k in range(2, 10)]
-    cov_st_non_alif = [L[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in range(2, 10)] + [
-        DL[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in range(2, 10)
+    cov_st_alif = [L[k][alif_idx] for k in k_range] + [DL[k][alif_idx] for k in k_range]
+    cov_st_alif_3 = [L[k][alif_idx] for k in k_range_3] + [DL[k][alif_idx] for k in k_range_3]
+    cov_st_lam = [L[k][lam_idx] for k in k_range] + [DL[k][lam_idx] for k in k_range]
+    cov_st_bk = [L[k][LETTER_TO_IDX[c]] for c in "بك" for k in k_range] + [DL[k][LETTER_TO_IDX[c]] for c in "بك" for k in k_range]
+    cov_st_wf = [L[k][LETTER_TO_IDX[c]] for c in "وف" for k in k_range] + [DL[k][LETTER_TO_IDX[c]] for c in "وف" for k in k_range]
+    cov_st_non_alif = [L[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in k_range] + [
+        DL[k][i] for i, c in enumerate(ARABIC_LETTERS) if c != "ا" for k in k_range
     ]
-    cov_st_verb = [L[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in range(2, 10)] + [DL[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in range(2, 10)]
+    cov_st_verb = [L[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in k_range] + [DL[k][LETTER_TO_IDX[c]] for c in "يتنأ" for k in k_range]
     cov_e_noun = e_decl_no_ta_nun + e_ta
-    cov_e_verb = e_decl_no_ta_nun
-    cov_e_all_decl = e_decl_no_ta_nun + e_ta + e_nun
-    cov_any_space = space_glyphs + SYN_SPACES
+    la_al_covs = [cov_any_space, cov_st_alif_3, cov_mid_lam]
 
-    # Helper: for a given word-prefix backtrack sequence (closest-to-word-start first, ending at optional SP_*),
-    # emit Format 3 rules for total word lengths min_len..12 matching E[noun/verb] (excluding -ين/-ون/-ان on E['ن']!)
     syn_fmt3_subtables = []
 
-    def add_syn_family(prefix_bt_tail: list, min_len: int, target_diac: str, allow_ta: bool, la_covs: list = None):
-        """prefix_bt_tail: list of coverages from the last prefix letter backward to word-start (and optional SP_*).
-        Example for `SP_PREP + الـ`: prefix_bt_tail = [cov_mid_lam, cov_st_alif, [SP_PREP]] (prefix len = 2 letters).
-        """
+    def add_syn_family(
+        prefix_bt_tail: list,
+        min_len: int,
+        target_diac: str,
+        e_main: list,
+        *,
+        guard_nun_hk: bool = False,
+        guard_mim: bool = False,
+        la_covs: list | None = None,
+    ):
         la_covs = la_covs or []
         lk_idx = diac_lk_idx[target_diac]
-        # Count how many letters of the word are already in prefix_bt_tail (exclude trailing SP_*!)
         pfx_letters = sum(1 for c in prefix_bt_tail if not set(c).issubset(set(SYN_SPACES)))
-        e_main = cov_e_noun if allow_ta else cov_e_verb
+        nun_bad = set(mid_ywahk if guard_nun_hk else mid_ywa)
+        nun_ok = cov_mid_not_ywahk if guard_nun_hk else cov_mid_not_ywa
         for wlen in range(min_len, 13):
-            mid_cnt = wlen - pfx_letters - 1  # letters between prefix and E
+            mid_cnt = wlen - pfx_letters - 1
             if mid_cnt < 0:
                 continue
-            # 1) Non-nun endings: any mid_cnt letters
             bt1 = [cov_any_mid] * mid_cnt + prefix_bt_tail
             syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt1, [e_main], la_covs, [(0, lk_idx)]))
-            # 2) E['ن'] ending: immediately preceding letter must NOT be in {ي, و, ا}!
             if mid_cnt >= 1:
-                bt2 = [cov_mid_not_ywa] + [cov_any_mid] * (mid_cnt - 1) + prefix_bt_tail
+                bt2 = [nun_ok] + [cov_any_mid] * (mid_cnt - 1) + prefix_bt_tail
                 syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt2, [e_nun], la_covs, [(0, lk_idx)]))
-            else:
-                # Immediately preceded by last prefix letter — allow only if that prefix isn't {ي,و,ا}
-                if not set(prefix_bt_tail[0]).intersection(set(mid_ywa)):
-                    syn_fmt3_subtables.append(make_chain_fmt3_subtable(prefix_bt_tail, [e_nun], la_covs, [(0, lk_idx)]))
+            elif not set(prefix_bt_tail[0]).intersection(nun_bad):
+                syn_fmt3_subtables.append(make_chain_fmt3_subtable(prefix_bt_tail, [e_nun], la_covs, [(0, lk_idx)]))
+            if guard_mim:
+                if mid_cnt >= 1:
+                    bt3 = [cov_mid_not_hkt] + [cov_any_mid] * (mid_cnt - 1) + prefix_bt_tail
+                    syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt3, [e_mim], la_covs, [(0, lk_idx)]))
+                elif not set(prefix_bt_tail[0]).intersection(set(mid_hkt)):
+                    syn_fmt3_subtables.append(make_chain_fmt3_subtable(prefix_bt_tail, [e_mim], la_covs, [(0, lk_idx)]))
 
     # Family 1: PREP + الـ[decl] -> kasra
-    add_syn_family([cov_mid_lam, cov_st_alif, [SP_PREP]], min_len=4, target_diac="\u0650", allow_ta=True)
+    add_syn_family([cov_mid_lam, cov_st_alif, [SP_PREP]], 4, "\u0650", cov_e_noun)
     # Family 2: Attached بالـ / كالـ / للـ (+ و/ف) -> kasra
-    add_syn_family([cov_mid_lam, cov_mid_alif, cov_st_bk], min_len=5, target_diac="\u0650", allow_ta=True)
-    add_syn_family([cov_mid_lam, cov_st_lam], min_len=5, target_diac="\u0650", allow_ta=True)
-    add_syn_family([cov_mid_lam, cov_mid_alif, cov_mid_bk, cov_st_wf], min_len=6, target_diac="\u0650", allow_ta=True)
-    add_syn_family([cov_mid_lam, cov_mid_lam, cov_st_wf], min_len=6, target_diac="\u0650", allow_ta=True)
-    # Family 3: Idafa head: PREP + non-ال[decl] + space + الـ -> kasra (including ا + non-ل like ابتغاء/استخدام!)
-    add_syn_family([cov_st_non_alif, [SP_PREP]], min_len=3, target_diac="\u0650", allow_ta=True, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
-    add_syn_family([cov_mid_non_lam, cov_st_alif, [SP_PREP]], min_len=3, target_diac="\u0650", allow_ta=True, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
-    # Family 4: إن / أن / لكن / لعل / ليت + الـ[decl] -> fatha
-    add_syn_family([cov_mid_lam, cov_st_alif, [SP_ACC, SP_AN]], min_len=4, target_diac="\u064e", allow_ta=True)
-    # Family 5: أن / لن / كي / لكي + [يتنأ]verb (len>=4) -> fatha
-    add_syn_family([cov_st_verb, [SP_SUBJ, SP_AN]], min_len=4, target_diac="\u064e", allow_ta=False)
-    # Family 6: لم / ولم / فلم + [يتنأ]verb -> kasra before الـ, sukun otherwise
-    add_syn_family([cov_st_verb, [SP_JUSS]], min_len=3, target_diac="\u0650", allow_ta=False, la_covs=[cov_any_space, cov_st_alif, cov_mid_lam])
-    add_syn_family([cov_st_verb, [SP_JUSS]], min_len=3, target_diac="\u0652", allow_ta=False)
+    add_syn_family([cov_mid_lam, cov_mid_alif, cov_st_bk], 5, "\u0650", cov_e_noun)
+    add_syn_family([cov_mid_lam, cov_st_lam], 4, "\u0650", cov_e_noun)
+    add_syn_family([cov_mid_lam, cov_mid_alif, cov_mid_bk, cov_st_wf], 6, "\u0650", cov_e_noun)
+    add_syn_family([cov_mid_lam, cov_mid_lam, cov_st_wf], 5, "\u0650", cov_e_noun)
+    # Family 3: Idafa head: PREP + non-ال[decl_idafa] + space + الـ -> kasra (excludes -ه/-ك/-هم/-كم/-تم/-هن/-كن!)
+    add_syn_family([cov_st_non_alif, [SP_PREP]], 3, "\u0650", e_idafa_no_nm, guard_nun_hk=True, guard_mim=True, la_covs=la_al_covs)
+    add_syn_family([cov_mid_non_lam, cov_st_alif, [SP_PREP]], 3, "\u0650", e_idafa_no_nm, guard_nun_hk=True, guard_mim=True, la_covs=la_al_covs)
+    # Family 4A: إن/أن + sound feminine plural الـ...ات (len 6..12) -> kasra
+    for wlen in range(6, 13):
+        bt_at = [cov_mid_alif] + [cov_any_mid] * (wlen - 4) + [cov_mid_lam, cov_st_alif, [SP_ACC, SP_AN]]
+        syn_fmt3_subtables.append(make_chain_fmt3_subtable(bt_at, [e_teh], [], [(0, diac_lk_idx["\u0650"])]))
+    # Family 4B: إن/أن/لكن/لعل/ليت + الـ[decl] -> fatha
+    add_syn_family([cov_mid_lam, cov_st_alif, [SP_ACC, SP_AN]], 4, "\u064e", cov_e_noun)
+    # Family 5: أن/لن/كي/لكي + [يتنأ]verb (len>=4) -> fatha
+    add_syn_family([cov_st_verb, [SP_SUBJ, SP_AN]], 4, "\u064e", e_verb_no_nm, guard_mim=True)
+    # Family 6: لم/ولم/فلم + [يتنأ]verb -> kasra before الـ, sukun otherwise
+    add_syn_family([cov_st_verb, [SP_JUSS]], 3, "\u0650", e_verb_no_nm, guard_mim=True, la_covs=la_al_covs)
+    add_syn_family([cov_st_verb, [SP_JUSS]], 3, "\u0652", e_verb_no_nm, guard_mim=True)
 
     ccmp_main_indices.append(len(lookups))
     lookups.append(wrap_extension_lookup(syn_fmt3_subtables, flags=IGNORE_MARKS))
-    print(f"  {'Pass 2S (Syntax Case)':24s}: {len(syn_fmt3_subtables):6,} rules (Format 3) + {len(sp_tag_rules[1])} space tags")
+    # Step 2S-C: Restore E_SKIP -> E before Pass 3 Lexicon!
+    ccmp_main_indices.append(len(lookups))
+    lookups.append(make_single_lookup(unskip_map, flags=0))
+    print(f"  {'Pass 2S (Syntax Case)':24s}: {len(syn_fmt3_subtables):6,} Fmt3 + {len(b1_subtables)} Fmt2 subtables + {len(sp_tag_rules[1])} space tags")
 
     # ------------------------------------------------------------------
     # PASS 3: Pruned Word Lexicon (preserves Pass 2S & user-typed final marks!)
@@ -1286,7 +1981,7 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     print(f"  {'Pass 3  (Pruned Lex)':24s}: {len(model['pruned_lex']):6,} rules -> {len(st_p3):2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 4: Pruned Character N-gram Backoff Cascade [IgnoreMarks]
+    # PASS 4: Pruned Character N-gram Backoff Cascade [IgnoreMarks] (alias-aware!)
     # ------------------------------------------------------------------
     ng_inp_cls = {}
     ng_ctx_cls = {}
@@ -1294,7 +1989,7 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         ng_inp_cls[A[i]] = 1 + i
         ng_ctx_cls[A[i]] = 1 + i
         ng_ctx_cls[DM[i]] = 1 + i
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             ng_inp_cls[L[k][i]] = 37 + i
             ng_ctx_cls[L[k][i]] = 37 + i
             ng_ctx_cls[DL[k][i]] = 37 + i
@@ -1304,6 +1999,8 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
         ng_inp_cls[L[1][i]] = 109 + i
         ng_ctx_cls[L[1][i]] = 109 + i
         ng_ctx_cls[DSE[i]] = 109 + i
+    ng_inp_cls = expand_alias_cls(ng_inp_cls)
+    ng_ctx_cls = expand_alias_cls(ng_ctx_cls)
 
     def tok_to_ng_cls(tok: str) -> int:
         if tok.startswith("^") and tok.endswith("$"):
@@ -1353,22 +2050,119 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     print(f"  {'Pass 4  (CharNG)':24s}: {sum(len(v) for v in char_tables.values()):6,} rules -> {tot_ng_st + 1:2d} subtables")
 
     # ------------------------------------------------------------------
-    # PASS 5: Cleanup — revert all temporary glyphs & syntactic spaces
+    # PASS 5: Standalone shadda reconciliation + duplicate mark collapse + nominal cleanup [flags=0]
     # ------------------------------------------------------------------
+    compat_vowels = [m for m in SHADDA_COMPAT_VOWEL_GLYPHS if m in gmap]
+    if "uni0651" in gmap and compat_vowels:
+        prepend_shadda_idx = len(lookups)
+        lookups.append(make_mult_lookup({v: ["uni0651", v] for v in compat_vowels}, flags=0))
+
+        lam_done = [DM[lam_idx]] + [DL[k][lam_idx] for k in range(2, max_len_tag + 1)]
+        alif_done = [DM[alif_idx], DE[alif_idx]]
+        if "\u0671" in active_aliases:
+            alif_done.extend([alias_DM["\u0671"], alias_DE["\u0671"]])
+
+        bt_5a = {"uni0651": 1}
+        if "uni064E" in gmap:
+            bt_5a["uni064E"] = 2
+        for lg in lam_done:
+            bt_5a[lg] = 3
+        la_5a = {USER_SHADDA_MARK: 1}
+        if "uni0670" in gmap:
+            la_5a["uni0670"] = 2
+        for ag in alif_done:
+            la_5a[ag] = 3
+
+        rules_5a = [
+            ([1], [], [], []),
+            ([2, 1], [], [], []),
+            ([], [], [1], [(0, prepend_shadda_idx)]),
+            ([3], [], [3, 1], [(0, prepend_shadda_idx)]),
+        ]
+        if "uni0670" in gmap:
+            rules_5a.append(([], [], [2, 1], [(0, prepend_shadda_idx)]))
+        st_5a = make_chain_fmt2_subtable(gmap, {v: 1 for v in compat_vowels}, bt_5a, la_5a, {1: rules_5a}, compat_vowels)
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(wrap_extension_lookup([st_5a], flags=0))
+
+        lig_map = {v: [([USER_SHADDA_MARK], v), ([v], v)] for v in compat_vowels}
+        lig_map["uni0651"] = [([USER_SHADDA_MARK], "uni0651"), (["uni0651"], "uni0651")]
+        if "uni0652" in gmap:
+            lig_map["uni0652"] = [([USER_SHADDA_MARK], "uni0651"), (["uni0652"], "uni0652")]
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(make_lig_lookup(lig_map, flags=0))
+
+        drop_alif_shadda_idx = len(lookups)
+        lookups.append(make_lig_lookup({ag: [([USER_SHADDA_MARK], ag)] for ag in alif_done}, flags=0))
+        bt_la_sh = {"uni0651": 1}
+        for v in compat_vowels:
+            bt_la_sh[v] = 2
+        for lg in lam_done:
+            bt_la_sh[lg] = 3
+        inp_la_sh = {ag: 1 for ag in alif_done}
+        inp_la_sh[USER_SHADDA_MARK] = 2
+        st_5b_la = make_chain_fmt2_subtable(
+            gmap, inp_la_sh, bt_la_sh, {},
+            {1: [
+                ([1, 3], [2], [], [(0, drop_alif_shadda_idx)]),
+                ([2, 1, 3], [2], [], [(0, drop_alif_shadda_idx)]),
+                ([2, 2, 1, 3], [2], [], [(0, drop_alif_shadda_idx)]),
+            ]},
+            alif_done,
+        )
+        ccmp_main_indices.append(len(lookups))
+        lookups.append(wrap_extension_lookup([st_5b_la], flags=0))
+
+        if HAS_TATWEEL:
+            drop_tat_shadda_idx = len(lookups)
+            lookups.append(make_lig_lookup({TATWEEL_MARK: [([USER_SHADDA_MARK], TATWEEL_MARK)]}, flags=0))
+            bt_tat = {"uni0651": 1}
+            for v in compat_vowels:
+                bt_tat[v] = 2
+            st_5b_tat = make_chain_fmt2_subtable(
+                gmap, {TATWEEL_MARK: 1, USER_SHADDA_MARK: 2}, bt_tat, {},
+                {1: [
+                    ([1], [2], [], [(0, drop_tat_shadda_idx)]),
+                    ([2, 1], [2], [], [(0, drop_tat_shadda_idx)]),
+                    ([2, 2, 1], [2], [], [(0, drop_tat_shadda_idx)]),
+                ]},
+                [TATWEEL_MARK],
+            )
+            ccmp_main_indices.append(len(lookups))
+            lookups.append(wrap_extension_lookup([st_5b_tat], flags=0))
+
     cleanup_map = {}
     for i in range(36):
         for g in (E[i], DM[i], DE[i], DSE[i]):
             cleanup_map[g] = A[i]
-        for k in range(1, 10):
+        for k in range(1, max_len_tag + 1):
             cleanup_map[L[k][i]] = A[i]
-        for k in range(2, 10):
+        for k in range(2, max_len_tag + 1):
             cleanup_map[DL[k][i]] = A[i]
+    for ach in active_aliases:
+        nom = alias_nom[ach]
+        for g in (alias_E[ach], alias_DM[ach], alias_DE[ach], alias_DSE[ach]):
+            cleanup_map[g] = nom
+        for k in range(1, max_len_tag + 1):
+            cleanup_map[alias_L[ach][k]] = nom
+        for k in range(2, max_len_tag + 1):
+            cleanup_map[alias_DL[ach][k]] = nom
+    space_target = space_glyphs[0] if space_glyphs else "space"
     for sp_g in SYN_SPACES:
-        cleanup_map[sp_g] = "space"
+        cleanup_map[sp_g] = space_target
+    if HAS_TATWEEL:
+        cleanup_map[TATWEEL_MARK] = TATWEEL_NOMINAL
+    if "uni0651" in gmap:
+        cleanup_map[USER_SHADDA_MARK] = "uni0651"
+    if active_waqf_marks and space_glyphs:
+        cleanup_map[WAQF_SPACE_MARK] = space_target
+    for nom_g, tmp_g in active_waqf_symbols.items():
+        cleanup_map[tmp_g] = nom_g
+
     ccmp_main_indices.append(len(lookups))
     lookups.append(make_single_lookup(cleanup_map, flags=0))
 
-    # Prepend our lookups to Kitab's GSUB table
+    # Prepend our lookups to base font's GSUB table
     gsub = font["GSUB"].table
     offset = len(lookups)
     shift_gsub_lookups(gsub, offset)
@@ -1377,63 +2171,86 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     for fr in gsub.FeatureList.FeatureRecord:
         if fr.FeatureTag == "ccmp":
             fr.Feature.LookupListIndex = ccmp_main_indices + fr.Feature.LookupListIndex
+            fr.Feature.LookupCount = len(fr.Feature.LookupListIndex)
 
     # ------------------------------------------------------------------
     # Stylistic Sets (after rlig & calt):
-    #   ss01: Internal Vowels Only (keeps shadda & dagger alif, strips case endings)
+    #   ss01: Internal Vowels Only (0% punctuation/digit leaks; preserves Lam-Alif & kashida)
     #   ss02: Hide ALL harakat including dagger alif (preserving hamza on أ/إ)
     # ------------------------------------------------------------------
-    all_kitab_marks = [
+    gdef_classes = font["GDEF"].table.GlyphClassDef.classDefs
+    arabic_letter_bases = discover_arabic_letter_glyphs(font)
+
+    strip_to_blank = [
         g for g in (
-            "uni064B", "uni064C", "uni064D", "uni064D.lowered", "uni064E", "uni064F",
-            "uni0650", "uni0650.lowered", "uni0651", "uni0652",
-            "uni0651064B", "uni0651064C", "uni0651064D", "uni0651064E", "uni0651064F", "uni06510650",
-            "uni0654064E", "uni0654064F",
-            "uni0670", "uni0670.large", "uni0670.isol", "uni0670.lellah", "uni06510670",
+            "uni064B", "uni064C", "uni064C.sixNine", "uni064D", "uni064D.lowered",
+            "uni064E", "uni064E06E2", "uni064F", "uni064F.short", "uni064F.filled",
+            "uni064F06E2", "uni064F06E2.short", "uni0650", "uni0650.lowered",
+            "uni065006E2", "uni065006ED", "uni0652", "uni0652.downOpen", "uni0652.leftOpen",
         )
         if g in gmap
     ]
-    gdef_classes = font["GDEF"].table.GlyphClassDef.classDefs
-    all_kitab_arabic_bases = [
-        g for g in order
-        if g.startswith("uni06") and gdef_classes.get(g, 1) in (1, 2) and g not in all_kitab_marks
-        and not g.endswith((".E", ".DM", ".DE", ".DSE"))
-        and not re.search(r"\.D?L\d$", g)
+    strip_to_shadda = [
+        g for g in (
+            "uni0651064B", "uni0651064C", "uni0651064C.sixNine", "uni0651064D",
+            "uni0651064E", "uni0651064F", "uni0651064F.short", "uni0651064F.filled", "uni06510650",
+        )
+        if g in gmap
+    ]
+    strip_to_hamza = [
+        g for g in ("uni0654064E", "uni0654064F", "uni0654064F.short", "uni0654064F.filled")
+        if g in gmap
+    ]
+    keep_ss01_hide_ss02 = [
+        g for g in ("uni0651", "uni0670", "uni0670.large", "uni0670.isol", "uni0670.lellah", "uni06510670")
+        if g in gmap
     ]
 
-    ss01_strip_map = {}
-    for g in ("uni064B", "uni064C", "uni064D", "uni064D.lowered", "uni064E", "uni064F", "uni0650", "uni0650.lowered", "uni0652"):
-        if g in gmap:
-            ss01_strip_map[g] = BLANK_MARK
-    for g in ("uni0651064B", "uni0651064C", "uni0651064D", "uni0651064E", "uni0651064F", "uni06510650"):
-        if g in gmap:
+    ss01_strip_map = {g: BLANK_MARK for g in strip_to_blank}
+    for g in strip_to_shadda:
+        if "uni0651" in gmap:
             ss01_strip_map[g] = "uni0651"
-    for g in ("uni0654064E", "uni0654064F"):
-        if g in gmap:
+    for g in strip_to_hamza:
+        if "uni0654" in gmap:
             ss01_strip_map[g] = "uni0654"
     ss01_sub_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(make_single_lookup(ss01_strip_map, flags=0))
 
-    ss01_inp = {g: 1 for g in ss01_strip_map}
-    ss01_la = {g: 1 for g in all_kitab_arabic_bases}
-    for m in all_kitab_marks + ["uni0654", "uni0655", "uni0653.small"]:
+    hamza_vowel_set = set(strip_to_hamza)
+    ss01_inp = {g: (2 if g in hamza_vowel_set else 1) for g in ss01_strip_map}
+    lam_alif_ligs = [
+        g for g in order
+        if g.startswith(("uni06440627", "uniFEFB", "uniFEFC")) and gdef_classes.get(g, 1) in (1, 2)
+    ]
+    ss01_bt = {g: 1 for g in lam_alif_ligs}
+    ss01_la = {g: 1 for g in arabic_letter_bases}
+    transparent_marks_and_stretchers = [
+        g for g in order
+        if not _is_temp_tashkeel_glyph(g)
+        and (gdef_classes.get(g) == 3 or g == "uni0640" or g.startswith("uni0640.") or "kashida" in g.lower())
+    ]
+    for m in transparent_marks_and_stretchers:
         if m in gmap and m not in ss01_la:
             ss01_la[m] = 2
-    ss01_rules = {
-        1: [
-            ([], [], [1], []),
-            ([], [], [2, 1], []),
-            ([], [], [2, 2, 1], []),  # handles shadda+fatha+dagger_alif inside a word!
-            ([], [], [], [(0, ss01_sub_idx)]),
-        ]
-    }
-    st_ss01 = make_chain_fmt2_subtable(gmap, ss01_inp, {}, ss01_la, ss01_rules, list(ss01_strip_map.keys()))
+
+    base_keep_and_strip = [
+        ([], [], [1], []),
+        ([], [], [2, 1], []),
+        ([], [], [2, 2, 1], []),
+        ([], [], [2, 2, 2, 1], []),
+        ([], [], [], [(0, ss01_sub_idx)]),
+    ]
+    ss01_rules = {1: ([([1], [], [], [])] + base_keep_and_strip) if ss01_bt else list(base_keep_and_strip)}
+    if any(v == 2 for v in ss01_inp.values()):
+        ss01_rules[2] = list(base_keep_and_strip)
+
+    st_ss01 = make_chain_fmt2_subtable(gmap, ss01_inp, ss01_bt, ss01_la, ss01_rules, list(ss01_strip_map.keys()))
     ss01_main_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(wrap_extension_lookup([st_ss01], flags=0))
 
-    ss02_map = {g: BLANK_MARK for g in all_kitab_marks if not g.startswith("uni0654")}
-    for g in ("uni0654064E", "uni0654064F"):
-        if g in gmap:
+    ss02_map = {g: BLANK_MARK for g in strip_to_blank + strip_to_shadda + keep_ss01_hide_ss02}
+    for g in strip_to_hamza:
+        if "uni0654" in gmap:
             ss02_map[g] = "uni0654"
     ss02_main_idx = len(gsub.LookupList.Lookup)
     gsub.LookupList.Lookup.append(make_single_lookup(ss02_map, flags=0))
@@ -1461,23 +2278,34 @@ def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Pa
     gsub.LookupList.LookupCount = len(gsub.LookupList.Lookup)
 
     add_colr_palettes(font)
-    set_font_metadata(font, "Tashkeel Kitab")
+    set_font_metadata(font, family=family, style=style)
 
     if "DSIG" in font:
         del font["DSIG"]
+
+    num_glyphs = len(font.getGlyphOrder())
+    num_lookups = len(gsub.LookupList.Lookup)
 
     out_ttf.parent.mkdir(parents=True, exist_ok=True)
     font.flavor = None
     font.save(out_ttf)
     ttf_kb = out_ttf.stat().st_size / 1024
 
-    font.flavor = "woff2"
-    font.save(out_woff2)
-    woff2_kb = out_woff2.stat().st_size / 1024
+    # Free heavy Python GSUB AST before WOFF2 Brotli compression
+    font.close()
+    del font, gsub, lookups
+    gc.collect()
+
+    w2_str = ""
+    if out_woff2 is not None:
+        out_woff2.parent.mkdir(parents=True, exist_ok=True)
+        woff2.compress(str(out_ttf), str(out_woff2))
+        woff2_kb = out_woff2.stat().st_size / 1024
+        w2_str = f" and {out_woff2.name} ({woff2_kb:,.1f} KB)"
 
     print(
-        f"Built {out_ttf.name} ({ttf_kb:,.1f} KB) and {out_woff2.name} ({woff2_kb:,.1f} KB) "
-        f"with {len(font.getGlyphOrder()):,} glyphs, {len(gsub.LookupList.Lookup)} GSUB lookups in {time.time() - t0:.1f}s!"
+        f"Built {out_ttf.name} ({ttf_kb:,.1f} KB){w2_str} "
+        f"with {num_glyphs:,} glyphs, {num_lookups} GSUB lookups in {time.time() - t0:.1f}s!"
     )
 
 
@@ -1489,6 +2317,9 @@ def main():
     ap.add_argument("--base-font", type=Path, default=Path("base/Kitab-Regular.woff2"))
     ap.add_argument("--out-ttf", type=Path, default=Path("dist/TashkeelKitab.ttf"))
     ap.add_argument("--out-woff2", type=Path, default=Path("dist/TashkeelKitab.woff2"))
+    ap.add_argument("--family", type=str, default="Tashkeel Kitab")
+    ap.add_argument("--style", type=str, default="Regular", help="Font weight/style: Regular or Bold")
+    ap.add_argument("--max-len-tag", type=int, default=9, help="Max explicit word-length GSUB tag (9..14)")
     ap.add_argument("--lex-k", type=int, default=180000)
     ap.add_argument("--backoff-lex-k", type=int, default=25000)
     ap.add_argument("--prev-bi", type=int, default=35000)
@@ -1501,7 +2332,7 @@ def main():
     args = ap.parse_args()
 
     cache_key = (
-        "v2_5m", str(args.train), str(args.tash_backoff), str(args.quran),
+        "v2_5m_otfix", str(args.train), str(args.tash_backoff), str(args.quran),
         args.lex_k, args.backoff_lex_k, args.prev_bi, args.next_bi,
         args.backoff_prev_bi, args.backoff_next_bi, args.char_min_gain,
     )
@@ -1528,7 +2359,15 @@ def main():
         args.cache.parent.mkdir(parents=True, exist_ok=True)
         with args.cache.open("wb") as f:
             pickle.dump({"key": cache_key, "model": model}, f)
-    compile_font(args.base_font, model, args.out_ttf, args.out_woff2)
+    compile_font(
+        args.base_font,
+        model,
+        args.out_ttf,
+        args.out_woff2,
+        family=args.family,
+        style=args.style,
+        max_len_tag=args.max_len_tag,
+    )
 
 
 if __name__ == "__main__":
