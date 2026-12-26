@@ -1,0 +1,12 @@
+{
+  "val": {
+    "words": 102479,
+    "base_correct": 97075,
+    "adapted_correct": 97072,
+    "changed": 16,
+    "letters": 407434,
+    "correct_letters": 400335,
+    "base_accuracy": 94.7267,
+    "adapted_accuracy": 94.7238
+  }
+}
