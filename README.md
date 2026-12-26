@@ -1,5 +1,7 @@
 # Tashkeel Kitab (v2)
 
+**English** | [العربية](README.ar.md)
+
 **Live Modern Standard Arabic & 100% exact 6,236-ayah Quran diacritization inside an OpenType font file — zero JavaScript, zero server, zero text mutation.**
 
 - **Live playground & downloads:** [tashkeel-kitab.ieasybooks.com](https://tashkeel-kitab.ieasybooks.com/)
