@@ -1,0 +1,12 @@
+{
+  "test": {
+    "words": 107291,
+    "base_correct": 101698,
+    "adapted_correct": 101697,
+    "changed": 20,
+    "letters": 426469,
+    "correct_letters": 419095,
+    "base_accuracy": 94.7871,
+    "adapted_accuracy": 94.7861
+  }
+}

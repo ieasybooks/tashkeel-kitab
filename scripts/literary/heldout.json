@@ -1,0 +1,72 @@
+{
+  "khutab": {
+    "words": 3694,
+    "base_correct": 2825,
+    "adapted_correct": 2832,
+    "changed": 9,
+    "letters": 15798,
+    "correct_letters": 14567,
+    "base_accuracy": 76.4754,
+    "adapted_accuracy": 76.6649
+  },
+  "kutub": {
+    "words": 800,
+    "base_correct": 620,
+    "adapted_correct": 620,
+    "changed": 0,
+    "letters": 3259,
+    "correct_letters": 3027,
+    "base_accuracy": 77.5,
+    "adapted_accuracy": 77.5
+  },
+  "hikam": {
+    "words": 891,
+    "base_correct": 723,
+    "adapted_correct": 727,
+    "changed": 4,
+    "letters": 3530,
+    "correct_letters": 3305,
+    "base_accuracy": 81.1448,
+    "adapted_accuracy": 81.5937
+  },
+  "sahifa": {
+    "words": 1975,
+    "base_correct": 1493,
+    "adapted_correct": 1526,
+    "changed": 40,
+    "letters": 8140,
+    "correct_letters": 7506,
+    "base_accuracy": 75.5949,
+    "adapted_accuracy": 77.2658
+  },
+  "maf": {
+    "words": 4745,
+    "base_correct": 2433,
+    "adapted_correct": 2577,
+    "changed": 258,
+    "letters": 18355,
+    "correct_letters": 14868,
+    "base_accuracy": 51.275,
+    "adapted_accuracy": 54.3098
+  },
+  "muallaqat": {
+    "words": 263,
+    "base_correct": 132,
+    "adapted_correct": 133,
+    "changed": 1,
+    "letters": 1025,
+    "correct_letters": 813,
+    "base_accuracy": 50.1901,
+    "adapted_accuracy": 50.5703
+  },
+  "diya": {
+    "words": 2110,
+    "base_correct": 1518,
+    "adapted_correct": 1610,
+    "changed": 120,
+    "letters": 7970,
+    "correct_letters": 7281,
+    "base_accuracy": 71.9431,
+    "adapted_accuracy": 76.3033
+  }
+}
