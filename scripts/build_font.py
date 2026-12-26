@@ -34,6 +34,8 @@ from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables as ot
 from fontTools.ttLib.tables._g_l_y_f import Glyph
 
+FONT_VERSION = "2.100"
+
 ARABIC_LETTERS = "ابتثجحخدذرزسشصضطظعغفقكلمنهوىيءآأؤإئة"
 assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
 ARABIC_SET = set(ARABIC_LETTERS)
@@ -477,7 +479,7 @@ def train_model(
     backoff_next_bi: int = 2000,
     char_min_gain: int = 3,
     max_word_len: int = 12,
-    char_tiebreak: bool = False,
+    char_tiebreak: bool = True,
 ):
     t0 = time.time()
     msa_sents = list(iter_sentences(msa_train_path))
@@ -889,9 +891,9 @@ def set_font_metadata(font: TTFont, family: str = "Tashkeel Kitab"):
     entries = {
         1: family,
         2: "Regular",
-        3: f"2.000;TSKL;{family.replace(' ', '')}-Regular",
+        3: f"{FONT_VERSION};TSKL;{family.replace(' ', '')}-Regular",
         4: f"{family} Regular",
-        5: "Version 2.000",
+        5: f"Version {FONT_VERSION}",
         6: f"{family.replace(' ', '')}-Regular",
         10: "OpenType live Arabic MSA & exact 6,236-ayah Quran auto-diacritization font based on Kitab (SIL OFL).",
         16: family,
@@ -900,6 +902,7 @@ def set_font_metadata(font: TTFont, family: str = "Tashkeel Kitab"):
     for nid, val in entries.items():
         name_tbl.setName(val, nid, 3, 1, 0x0409)
         name_tbl.setName(val, nid, 1, 0, 0)
+    font["head"].fontRevision = float(FONT_VERSION)
 
 
 def compile_font(base_font_path: Path, model: dict, out_ttf: Path, out_woff2: Path):
@@ -1511,8 +1514,8 @@ def main():
     ap.add_argument("--backoff-prev-bi", type=int, default=4000)
     ap.add_argument("--backoff-next-bi", type=int, default=2000)
     ap.add_argument("--char-min-gain", type=int, default=4)
-    ap.add_argument("--char-tiebreak", action="store_true",
-                    help="Break lexicon frequency ties using character n-gram predictions")
+    ap.add_argument("--char-tiebreak", action=argparse.BooleanOptionalAction, default=True,
+                    help="Break lexicon frequency ties using character n-gram predictions (default: on)")
     ap.add_argument("--cache", type=Path, default=Path("data/model_cache_5m.pkl"))
     ap.add_argument("--retrain", action="store_true")
     args = ap.parse_args()
