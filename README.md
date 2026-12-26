@@ -79,6 +79,28 @@ bun install
 bun run build
 ```
 
+### Experimental lexicon tie-breaking
+
+Add `--char-tiebreak` to the training command to choose between equally frequent vocalizations using the character n-gram model. The trainer selects the observed form that agrees with the most predicted positions. If scores tie, it keeps the first observed form. This applies to both the primary and backoff lexicons. The default still uses first occurrence.
+
+To compare builds using only the [public Tashkeela splits](https://github.com/AliOsm/arabic-text-diacritization/tree/e083579c03e489936200b69d792fd426bb576743/dataset), put the three text files under `data/tashkeela/` and run from the project root with the virtual environment active.
+
+```bash
+for variant in baseline candidate; do
+  flag=""
+  if [ "$variant" = candidate ]; then flag="--char-tiebreak"; fi
+  python scripts/build_font.py --train data/tashkeela/train.txt $flag \
+    --quran data/disabled.tsv --tash-backoff data/disabled.txt \
+    --cache data/$variant.pkl --retrain \
+    --out-ttf data/$variant.ttf --out-woff2 data/$variant.woff2
+  python scripts/eval_font.py --font data/$variant.ttf --skip-val \
+    --quran data/disabled.tsv --tash-test data/tashkeela/test.txt \
+    --out-json data/$variant.json
+done
+```
+
+On the 107,291-word test split, full character accuracy rose from 94.03% to 94.05% and full word accuracy from 82.78% to 82.82%. On the 102,479-word validation split (substitute `val.txt` for `test.txt`), character accuracy rose from 94.10% to 94.11% and word accuracy rounded to 82.75% for both. These scores include unmarked letters. Both experimental fonts used classical Arabic training data alone. The effect on the MSA and Quran benchmarks remains unverified.
+
 ## License
 
 Code and site: MIT. Font outlines (`TashkeelKitab.ttf` / `.woff2`, `Kitab-Regular.woff2`, IBM Plex UI fonts): SIL Open Font License 1.1. A project of [iEasyBooks](https://ieasybooks.com) — sister font to [Poetry Kitab](https://poetry-kitab.ieasybooks.com/).
