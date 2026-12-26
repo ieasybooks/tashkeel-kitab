@@ -452,6 +452,19 @@ def build_quran_rules(quran_tsv: Path, pred_msa_fn):
     }
 
 
+def select_vocalization(word, counts, predict_char=None):
+    """Keep the frequency winner, optionally resolving ties by character agreement."""
+    first, frequency = counts.most_common(1)[0]
+    if predict_char is None or len(counts) == 1:
+        return first
+    tied = [marks for marks, n in counts.items() if n == frequency]
+    if len(tied) == 1:
+        return first
+    prediction = predict_char(word)
+    # max keeps the first observed spelling if agreement also ties.
+    return max(tied, key=lambda marks: sum(a == b for a, b in zip(marks, prediction)))
+
+
 def train_model(
     msa_train_path: Path,
     tash_train_path: Path | None = None,
@@ -464,6 +477,7 @@ def train_model(
     backoff_next_bi: int = 2000,
     char_min_gain: int = 3,
     max_word_len: int = 12,
+    char_tiebreak: bool = False,
 ):
     t0 = time.time()
     msa_sents = list(iter_sentences(msa_train_path))
@@ -568,10 +582,11 @@ def train_model(
         return tuple(predict_coarse(t, i, active) for i in range(len(u)))
 
     # --- B. Redundancy-pruned Lexicon (MSA primary + Tashkeela OOV backoff) ---
+    tie_predictor = predict_char if char_tiebreak else None
     raw_lex = {}
     for w, _ in word_counts.most_common():
         if 1 <= len(w) <= max_word_len and len(raw_lex) < lex_top_k:
-            raw_lex[w] = word_diac[w].most_common(1)[0][0]
+            raw_lex[w] = select_vocalization(w, word_diac[w], tie_predictor)
 
     # Track words that use dagger alif in MSA so Tashkeela OOV bigrams never overwrite their spelling style
     msa_dagger_words = {w for w, d in raw_lex.items() if any(DAGGER in x for x in d)}
@@ -580,7 +595,7 @@ def train_model(
     if b_wc and backoff_lex_k > 0:
         for w, _ in b_wc.most_common():
             if w not in raw_lex and 1 <= len(w) <= max_word_len:
-                raw_lex[w] = b_wd[w].most_common(1)[0][0]
+                raw_lex[w] = select_vocalization(w, b_wd[w], tie_predictor)
                 tash_lex_added += 1
                 if tash_lex_added >= backoff_lex_k:
                     break
@@ -1496,6 +1511,8 @@ def main():
     ap.add_argument("--backoff-prev-bi", type=int, default=4000)
     ap.add_argument("--backoff-next-bi", type=int, default=2000)
     ap.add_argument("--char-min-gain", type=int, default=4)
+    ap.add_argument("--char-tiebreak", action="store_true",
+                    help="Break lexicon frequency ties using character n-gram predictions")
     ap.add_argument("--cache", type=Path, default=Path("data/model_cache_5m.pkl"))
     ap.add_argument("--retrain", action="store_true")
     args = ap.parse_args()
@@ -1505,6 +1522,8 @@ def main():
         args.lex_k, args.backoff_lex_k, args.prev_bi, args.next_bi,
         args.backoff_prev_bi, args.backoff_next_bi, args.char_min_gain,
     )
+    if args.char_tiebreak:
+        cache_key += ("char_tiebreak",)
     model = None
     if args.cache.exists() and not args.retrain:
         with args.cache.open("rb") as f:
@@ -1524,6 +1543,7 @@ def main():
             backoff_prev_bi=args.backoff_prev_bi,
             backoff_next_bi=args.backoff_next_bi,
             char_min_gain=args.char_min_gain,
+            char_tiebreak=args.char_tiebreak,
         )
         args.cache.parent.mkdir(parents=True, exist_ok=True)
         with args.cache.open("wb") as f:
