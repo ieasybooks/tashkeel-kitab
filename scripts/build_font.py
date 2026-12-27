@@ -8,8 +8,8 @@ Pipeline compiled into GSUB (prepended to ccmp, before base font's hamza/joining
   Pass 2Q-1: Quran Long & Exception overrides (4+ words & shared-phrase disambiguators) [IgnoreMarks]
   Pass 2Q-2: Quran 3-word exact differential overrides (100% of 6,236 ayat) [IgnoreMarks]
   Pass 2Q-3: Quran 2-word ayat exact overrides [IgnoreMarks]
-  Pass 2A:   MSA + OOV contextual prev-word bigrams (prev_word + space + word) [IgnoreMarks]
-  Pass 2B:   MSA + OOV contextual next-word bigrams (word + space + next_word) [IgnoreMarks]
+  Pass 2A:   MSA + OOV + Quran-fragment prev-word bigrams (prev_word + space + word) [IgnoreMarks]
+  Pass 2B:   MSA + OOV + Quran-fragment next-word bigrams (word + space + next_word) [IgnoreMarks]
   Pass 2Q-4: Quran 1-word ayat overrides (28 standalone ayat, after bigrams) [IgnoreMarks]
   Pass 2S:   General Arabic syntactic case rules (mabni/pronoun guards, pre-الـ sandhi, diptotes,
              geminate/nisba final-shadda preservation, sound fem plural, prepositions, idafa, إن/أن/لن/كي/لم) [IgnoreMarks]
@@ -596,6 +596,78 @@ def select_vocalization(word, counts, predict_char=None):
     return max(tied, key=lambda marks: sum(a == b for a, b in zip(marks, prediction)))
 
 
+def build_quran_fragment_bigrams(quran_tsv: Path, pred_msa_fn, pbi_map: dict, nbi_map: dict, veto_corpora, max_word_len: int = 12):
+    """Quran fragment fallback bigrams, so a partial ayah typed on its own still gets the Quran's vocalization.
+
+    The exact Quran passes key on the shortest context that is unique inside the ayah set, which is often a
+    word outside the part a reader types (e.g. 35:34 «...الحزن إن ربنا»). These extra prev/next-word bigrams
+    cover that case. A word pair qualifies only when it reads the same way in all 6,236 ayat, the MSA passes
+    get it wrong, the difference is more than dagger-alif spelling style, and the same pair is never read
+    differently by the majority of the MSA/Tashkeela training text.
+    """
+    verses = []
+    for line in quran_tsv.open("r", encoding="utf-8"):
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        _, _, txt = line.split("\t")
+        verses.append([parse_word(w) for w in txt.split()])
+
+    q_prev = defaultdict(Counter)
+    q_next = defaultdict(Counter)
+    for v in verses:
+        for i, (u, d) in enumerate(v):
+            if i:
+                q_prev[(v[i - 1][0], u)][d] += 1
+            if i + 1 < len(v):
+                q_next[(u, v[i + 1][0])][d] += 1
+
+    def no_dagger(d):
+        return tuple(x.replace(DAGGER, "") for x in d)
+
+    def ok_len(a: str, b: str) -> bool:
+        return 1 <= len(a) <= 10 and 1 <= len(b) <= max_word_len
+
+    cand_prev, cand_next = {}, {}
+    for v in verses:
+        uv = [x[0] for x in v]
+        for i, (u, d) in enumerate(v):
+            if i:
+                k = (uv[i - 1], u)
+                if k not in cand_prev and k not in pbi_map and len(q_prev[k]) == 1 and ok_len(*k):
+                    base = pred_msa_fn(uv[i - 1], u, None)
+                    if no_dagger(base) != no_dagger(d):
+                        cand_prev[k] = d
+            if i + 1 < len(v):
+                k = (u, uv[i + 1])
+                if k not in cand_next and k not in nbi_map and len(q_next[k]) == 1 and ok_len(*k):
+                    base = pred_msa_fn(None, u, uv[i + 1])
+                    if no_dagger(base) != no_dagger(d):
+                        cand_next[k] = d
+
+    seen_prev = defaultdict(Counter)
+    seen_next = defaultdict(Counter)
+    for corpus in veto_corpora:
+        for sent in corpus:
+            for i, (u, d) in enumerate(sent):
+                if i and (sent[i - 1][0], u) in cand_prev:
+                    seen_prev[(sent[i - 1][0], u)][d] += 1
+                if i + 1 < len(sent) and (u, sent[i + 1][0]) in cand_next:
+                    seen_next[(u, sent[i + 1][0])][d] += 1
+
+    def agrees(k, d, seen) -> bool:
+        c = seen.get(k)
+        return not c or c.most_common(1)[0][0] == d
+
+    frag_prev = {k: d for k, d in cand_prev.items() if agrees(k, d, seen_prev)}
+    frag_next = {k: d for k, d in cand_next.items() if agrees(k, d, seen_next)}
+    print(
+        f"Quran fragment bigrams: prev={len(frag_prev):,}/{len(cand_prev):,}, "
+        f"next={len(frag_next):,}/{len(cand_next):,} (kept/candidates)"
+    )
+    return frag_prev, frag_next
+
+
 def train_model(
     msa_train_path: Path,
     tash_train_path: Path | None = None,
@@ -609,6 +681,7 @@ def train_model(
     char_min_gain: int = 3,
     max_word_len: int = 12,
     char_tiebreak: bool = True,
+    quran_fragments: bool = True,
 ):
     t0 = time.time()
     msa_sents = list(iter_sentences(msa_train_path))
@@ -640,6 +713,7 @@ def train_model(
     b_wd = defaultdict(Counter)
     b_bp = defaultdict(Counter)
     b_bn = defaultdict(Counter)
+    tash_sents = []
     if tash_train_path and tash_train_path.exists():
         t1 = time.time()
         tash_sents = list(iter_sentences(tash_train_path))
@@ -793,6 +867,15 @@ def train_model(
         if syn_last is not None:
             out[-1] = syn_last
         return tuple(out)
+
+    if quran_fragments and quran_tsv and quran_tsv.exists():
+        frag_prev, frag_next = build_quran_fragment_bigrams(
+            quran_tsv, pred_msa, pbi_map, nbi_map, (msa_sents, tash_sents), max_word_len
+        )
+        prev_bigrams.extend((a, b, d) for (a, b), d in frag_prev.items())
+        next_bigrams.extend((a, b, d) for (a, b), d in frag_next.items())
+        pbi_map.update(frag_prev)
+        nbi_map.update(frag_next)
 
     quran_model = None
     if quran_tsv and quran_tsv.exists():
@@ -2331,6 +2414,8 @@ def main():
     ap.add_argument("--char-min-gain", type=int, default=4)
     ap.add_argument("--char-tiebreak", action=argparse.BooleanOptionalAction, default=True,
                     help="Break lexicon frequency ties using character n-gram predictions (default: on)")
+    ap.add_argument("--quran-fragments", action=argparse.BooleanOptionalAction, default=True,
+                    help="Add Quran 2-word fallback rules so partial ayat keep the Quran's vocalization (default: on)")
     ap.add_argument("--cache", type=Path, default=Path("data/model_cache_5m.pkl"))
     ap.add_argument("--retrain", action="store_true")
     args = ap.parse_args()
@@ -2342,6 +2427,8 @@ def main():
     )
     if args.char_tiebreak:
         cache_key += ("char_tiebreak",)
+    if args.quran_fragments:
+        cache_key += ("quran_fragments",)
     model = None
     if args.cache.exists() and not args.retrain:
         with args.cache.open("rb") as f:
@@ -2362,6 +2449,7 @@ def main():
             backoff_next_bi=args.backoff_next_bi,
             char_min_gain=args.char_min_gain,
             char_tiebreak=args.char_tiebreak,
+            quran_fragments=args.quran_fragments,
         )
         args.cache.parent.mkdir(parents=True, exist_ok=True)
         with args.cache.open("wb") as f:

@@ -347,6 +347,43 @@ def evaluate_quran(font_path: Path, quran_tsv: Path):
     }
 
 
+def evaluate_quran_fragments(font_path: Path, quran_tsv: Path, span: int = 3):
+    """Shape every `span`-word excerpt of a longer ayah on its own (no surrounding words) and count exact ones."""
+    tt = TTFont(font_path)
+    glyph_order = tt.getGlyphOrder()
+    hb_font = hb.Font(hb.Face(hb.Blob(font_path.read_bytes())))
+
+    rows = [l.rstrip("\n").split("\t") for l in quran_tsv.read_text(encoding="utf-8").splitlines() if l.strip()]
+    tot = ok = tot_w = ok_w = 0
+    t0 = time.perf_counter()
+    for _, _, gold_txt in rows:
+        _, gold_words = parse_segment(gold_txt)
+        if len(gold_words) <= span:
+            continue
+        for st in range(len(gold_words) - span + 1):
+            part = gold_words[st : st + span]
+            pred_txt = shape_to_diacritized(hb_font, glyph_order, " ".join(u for u, _ in part))
+            _, pred_words = parse_segment(pred_txt)
+            hits = sum(1 for (gu, gd), (pu, pd) in zip(part, pred_words) if gd == pd)
+            tot += 1
+            ok += hits == span and len(pred_words) == span
+            tot_w += span
+            ok_w += hits
+    elapsed = time.perf_counter() - t0
+    print(f"\n=== Quran excerpts: every {span}-word span of a longer ayah, shaped on its own ===")
+    print(f"Exact excerpts : {ok:,}/{tot:,} ({100.0 * ok / tot:.2f}%)")
+    print(f"Word accuracy  : {ok_w:,}/{tot_w:,} ({100.0 * ok_w / tot_w:.2f}%)  [{elapsed:.1f}s]")
+    return {
+        "span_words": span,
+        "excerpts_total": tot,
+        "excerpts_exact": ok,
+        "excerpt_exact_pct": round(100.0 * ok / tot, 2),
+        "words_total": tot_w,
+        "words_exact": ok_w,
+        "word_acc_pct": round(100.0 * ok_w / tot_w, 2),
+    }
+
+
 def demo_examples(font_path: Path):
     tt = TTFont(font_path)
     glyph_order = tt.getGlyphOrder()
@@ -393,6 +430,7 @@ def main():
     res = {}
     if args.quran.exists():
         res["quran_6236"] = evaluate_quran(args.font, args.quran)
+        res["quran_excerpts_3w"] = evaluate_quran_fragments(args.font, args.quran, span=3)
     if not args.skip_val and args.msa_val.exists():
         res["msa5m_val_full"] = evaluate(args.font, args.msa_val, label="5M MSA Held-Out val (Default Full)")
     if args.msa_test.exists():
