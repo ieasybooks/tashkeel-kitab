@@ -43,7 +43,7 @@ from fontTools.ttLib.tables import otTables as ot
 from fontTools.ttLib.tables import ttProgram
 from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates
 
-FONT_VERSION = "2.100"
+FONT_VERSION = "2.200"
 
 ARABIC_LETTERS = "ابتثجحخدذرزسشصضطظعغفقكلمنهوىيءآأؤإئة"
 assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
