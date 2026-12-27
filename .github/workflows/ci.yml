@@ -69,9 +69,9 @@ jobs:
       - run: bun run deploy --message "$GITHUB_SHA"
       - name: Verify production serves this build
         run: |
-          for _ in {1..12}; do
-            if curl -fsS --max-time 10 https://tashkeel-kitab.ieasybooks.com/ | grep -F "TashkeelKitab.woff2" >/dev/null; then
-              curl -fsS --max-time 10 https://tashkeel-kitab.ieasybooks.com/TashkeelKitab.woff2 | cmp - build/TashkeelKitab.woff2
+          for _ in {1..24}; do
+            if curl -fsS --max-time 10 https://tashkeel-kitab.ieasybooks.com/ | grep -F "TashkeelKitab.woff2" >/dev/null \
+              && curl -fsS --max-time 30 https://tashkeel-kitab.ieasybooks.com/TashkeelKitab.woff2 | cmp -s - build/TashkeelKitab.woff2; then
               exit 0
             fi
             sleep 5
