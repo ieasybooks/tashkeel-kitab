@@ -16,11 +16,10 @@ for (const file of ["index.html", "style.css", "app.js", "_headers", "demo-poste
 cpSync(join(root, "web", "fonts"), join(outDir, "fonts"), { recursive: true });
 cpSync(join(root, "base", "Kitab-Regular.woff2"), join(outDir, "fonts", "Kitab-Regular.woff2"));
 
-// Copy compiled font binaries, benchmark JSON, and demo video to clean root URLs
+// Copy compiled font binaries and benchmark JSON to clean root URLs
 cpSync(join(root, "dist", "TashkeelKitab.ttf"), join(outDir, "TashkeelKitab.ttf"));
 cpSync(join(root, "dist", "TashkeelKitab.woff2"), join(outDir, "TashkeelKitab.woff2"));
 cpSync(join(root, "dist", "benchmark.json"), join(outDir, "benchmark.json"));
-cpSync(join(root, "dist", "TashkeelKitab-demo.mp4"), join(outDir, "demo.mp4"));
 
 // Integrity & strict-CSP verification
 const required = [
@@ -31,7 +30,6 @@ const required = [
   "TashkeelKitab.ttf",
   "TashkeelKitab.woff2",
   "benchmark.json",
-  "demo.mp4",
   "demo-poster.png",
   "fonts/Kitab-Regular.woff2",
   "fonts/IBMPlexSansArabic-Regular.woff2",
