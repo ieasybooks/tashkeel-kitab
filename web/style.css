@@ -942,22 +942,7 @@ textarea#paste-target:focus {
   color: var(--muted);
 }
 
-/* Section 04: Video */
-.video-frame {
-  background: var(--dark-bg);
-  border-radius: var(--r-panel);
-  overflow: hidden;
-  border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-panel);
-}
-.video-frame video {
-  display: block;
-  width: 100%;
-  height: auto;
-  background: var(--dark-bg);
-}
-
-/* Section 05: Benchmarks */
+/* Section 04: Benchmarks */
 .bench-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr);
@@ -1079,7 +1064,7 @@ td.num-cell.lead {
   color: var(--ink-2);
 }
 
-/* Section 06: Usage & Limitations */
+/* Section 05: Usage & Limitations */
 .install-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
