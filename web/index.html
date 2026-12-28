@@ -6,6 +6,7 @@
   <title>Tashkeel Kitab v2.2 — خط عربي يشكّل النص أثناء الكتابة</title>
   <meta name="description" content="خط OpenType عربي (الإصدار 2.2) بحجم 1.79 ميجابايت يشكّل الفصحى المعاصرة بدقة 96.93% لبنية الكلمة و93.89% شاملًا الإعراب، ويضبط جميع آيات القرآن الكريم الـ 6,236 بدقة 100% أثناء الكتابة دون JavaScript.">
   <link rel="canonical" href="https://tashkeel-kitab.ieasybooks.com/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tashkeel-kitab.ieasybooks.com/">
   <meta property="og:title" content="Tashkeel Kitab v2.2 — Live Arabic MSA & 100% Quran Diacritization Inside a Font">
@@ -21,7 +22,7 @@
   <link rel="preload" href="./fonts/Kitab-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/IBMPlexSansArabic-Medium.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=2.3">
 </head>
 <body>
 
@@ -473,6 +474,8 @@
 .arabic-editor {
   font-family: "Tashkeel Kitab", serif;
   font-palette: --aid-blue;
+  /* Safari / WebKit: keep cross-word grammar rules active inside RTL textareas */
+  white-space: pre-line;
   /* Optional: internal vowels only (96.93% MSA accuracy, keeps shadda & dagger alif) */
   /* font-feature-settings: "ss01" 1; */
 }</pre>
@@ -500,7 +503,7 @@
     </section>
 
     <footer>
-      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) · الإصدار <bdi dir="ltr">2.2</bdi> (<bdi dir="ltr">5M MSA + 100% Quran</bdi>)</div>
+      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) · شقيق <a href="https://poetry-kitab.ieasybooks.com/">Poetry Kitab</a> و<a href="https://afaf-kitab.ieasybooks.com/">Afaf Kitab</a></div>
       <div class="footer-links">
         <a href="https://github.com/ieasybooks/tashkeel-kitab">GitHub</a>
         <a href="./TashkeelKitab.ttf?v=2.2" download="TashkeelKitab.ttf">TashkeelKitab.ttf</a>
@@ -510,6 +513,6 @@
     </footer>
   </main>
 
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=2.3" defer></script>
 </body>
 </html>

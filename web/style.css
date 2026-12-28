@@ -361,6 +361,9 @@ textarea#hero-proof {
   line-height: 2.15;
   font-palette: --aid-blue;
   text-align: start;
+  /* WebKit splits RTL shaping runs at preserved spaces under pre-wrap; pre-line preserves cross-word rules */
+  white-space: pre-line;
+  overflow-wrap: break-word;
 }
 textarea#hero-proof.plain {
   font-family: "Kitab Plain", serif;
@@ -683,6 +686,8 @@ textarea.pg-textarea {
   resize: vertical;
   outline: none;
   text-align: start;
+  white-space: pre-line;
+  overflow-wrap: break-word;
   transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
 }
 textarea.pg-textarea:focus {
@@ -728,6 +733,8 @@ textarea.pg-textarea:focus {
   line-height: 2.15;
   resize: vertical;
   text-align: start;
+  white-space: pre-line;
+  overflow-wrap: break-word;
 }
 .plain-kitab { font-family: "Kitab Plain", serif; }
 
@@ -927,6 +934,8 @@ textarea#paste-target {
   resize: none;
   outline: none;
   text-align: start;
+  white-space: pre-line;
+  overflow-wrap: break-word;
   transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
 }
 textarea#paste-target:focus {
