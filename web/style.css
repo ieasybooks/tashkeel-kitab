@@ -93,7 +93,7 @@
   --dark-hairline: rgba(239, 233, 222, 0.12);
 
   --ui: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --mono: "IBM Plex Mono", "IBM Plex Sans Arabic", ui-monospace, Menlo, monospace;
 
   --r-sm: 6px;
   --r-md: 8px;
